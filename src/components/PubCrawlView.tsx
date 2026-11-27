@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   MapPin,
   Compass,
@@ -19,13 +19,18 @@ import {
   Beer as BeerIcon,
   Square,
   ExternalLink,
-  ChevronRight,
   Loader2,
+  Bell,
+  Send,
+  X,
+  Map as MapIcon,
+  RefreshCw,
 } from 'lucide-react';
 import {
   ActivePubCrawlState,
   FriendUser,
   PubCrawl,
+  PubCrawlInvite,
   PubCrawlStop,
   PubDeal,
   Tasting,
@@ -36,7 +41,9 @@ import {
   encodePubCrawlShareParam,
   generateCityPubCrawl,
   sharePubCrawlWithFriendApi,
+  sharePubCrawlWithFriendsApi,
 } from '../services/pubCrawlService';
+import { PubCrawlRoutePanel } from './PubCrawlRoutePanel';
 
 interface PubCrawlViewProps {
   userName?: string;
@@ -45,6 +52,10 @@ interface PubCrawlViewProps {
   friends: FriendUser[];
   pubDeals: PubDeal[];
   tastings: Tasting[];
+  pendingInvites?: PubCrawlInvite[];
+  onRespondToInvite?: (inviteId: string, decision: 'accepted' | 'declined') => Promise<void>;
+  respondingInviteId?: string | null;
+  autoShowActiveRoute?: boolean;
   onSavePubCrawl: (crawl: PubCrawl) => void;
   onDeletePubCrawl: (crawlId: string) => void;
   onStartPubCrawl: (crawl: PubCrawl) => void;
@@ -75,6 +86,10 @@ export const PubCrawlView: React.FC<PubCrawlViewProps> = ({
   friends,
   pubDeals,
   tastings,
+  pendingInvites = [],
+  onRespondToInvite,
+  respondingInviteId = null,
+  autoShowActiveRoute = false,
   onSavePubCrawl,
   onDeletePubCrawl,
   onStartPubCrawl,
@@ -90,6 +105,17 @@ export const PubCrawlView: React.FC<PubCrawlViewProps> = ({
   const [isGenerating, setIsGenerating] = useState(false);
   const [generatedCrawl, setGeneratedCrawl] = useState<PubCrawl | null>(null);
   const [genError, setGenError] = useState<string | null>(null);
+
+  // In-app routebeschrijving state
+  const [showActiveRoute, setShowActiveRoute] = useState<boolean>(Boolean(autoShowActiveRoute));
+  const [showGeneratedRoute, setShowGeneratedRoute] = useState<boolean>(false);
+  const [openRouteCrawlId, setOpenRouteCrawlId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (autoShowActiveRoute) {
+      setShowActiveRoute(true);
+    }
+  }, [autoShowActiveRoute]);
 
   // Custom creator / editor state
   const [editingCrawlId, setEditingCrawlId] = useState<string | null>(null);
@@ -118,8 +144,23 @@ export const PubCrawlView: React.FC<PubCrawlViewProps> = ({
   // Share state
   const [sharingCrawl, setSharingCrawl] = useState<PubCrawl | null>(null);
   const [sharingFriendId, setSharingFriendId] = useState<string | null>(null);
+  const [selectedFriendIds, setSelectedFriendIds] = useState<string[]>([]);
+  const [sentToFriendIds, setSentToFriendIds] = useState<string[]>([]);
+  const [isSendingBatchInvites, setIsSendingBatchInvites] = useState<boolean>(false);
   const [copiedLinkCrawlId, setCopiedLinkCrawlId] = useState<string | null>(null);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  const openShareModal = (crawl: PubCrawl) => {
+    setSharingCrawl(crawl);
+    setSelectedFriendIds([]);
+    setSentToFriendIds([]);
+  };
+
+  const toggleSelectFriend = (friendId: string) => {
+    setSelectedFriendIds((prev) =>
+      prev.includes(friendId) ? prev.filter((id) => id !== friendId) : [...prev, friendId]
+    );
+  };
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -161,15 +202,27 @@ export const PubCrawlView: React.FC<PubCrawlViewProps> = ({
     setGenError(null);
     setIsGenerating(true);
     try {
+      const normalizedTarget = targetCity.toLowerCase();
+      const currentShownPubs =
+        generatedCrawl && generatedCrawl.city.trim().toLowerCase() === normalizedTarget
+          ? generatedCrawl.stops.map((s) => s.pubName)
+          : [];
+      const savedCityPubs = savedPubCrawls
+        .filter((c) => c.city.trim().toLowerCase() === normalizedTarget)
+        .flatMap((c) => c.stops.map((s) => s.pubName));
+
       const crawl = await generateCityPubCrawl({
         city: targetCity,
         stopCount,
         theme,
         knownDeals: pubDeals,
         userTastingLocations: userVisitedLocations,
+        excludePubNames: currentShownPubs,
+        savedPubNames: savedCityPubs,
         createdBy: userName || 'Cervisium Gebruiker',
       });
       setGeneratedCrawl(crawl);
+      setShowGeneratedRoute(false);
     } catch {
       setGenError('Er ging iets mis bij het maken van de kroegentocht. Probeer het opnieuw.');
     } finally {
@@ -370,10 +423,28 @@ export const PubCrawlView: React.FC<PubCrawlViewProps> = ({
       const res = await sharePubCrawlWithFriendApi(friend.id, crawl);
       showToast(res.message);
       if (res.ok) {
-        setSharingCrawl(null);
+        setSentToFriendIds((prev) => (prev.includes(friend.id) ? prev : [...prev, friend.id]));
+        setSelectedFriendIds((prev) => prev.filter((id) => id !== friend.id));
       }
     } finally {
       setSharingFriendId(null);
+    }
+  };
+
+  const handleShareWithSelectedFriends = async (crawl: PubCrawl) => {
+    const targets = selectedFriendIds.filter((id) => !sentToFriendIds.includes(id));
+    if (targets.length === 0) return;
+    setIsSendingBatchInvites(true);
+    try {
+      onSavePubCrawl(crawl);
+      const res = await sharePubCrawlWithFriendsApi(targets, crawl);
+      showToast(res.message);
+      if (res.ok) {
+        setSentToFriendIds((prev) => Array.from(new Set([...prev, ...targets])));
+        setSelectedFriendIds([]);
+      }
+    } finally {
+      setIsSendingBatchInvites(false);
     }
   };
 
@@ -432,6 +503,112 @@ export const PubCrawlView: React.FC<PubCrawlViewProps> = ({
       )}
 
       {/* =====================================================================
+          INKOMENDE KROEGENTOCHT UITNODIGINGEN VAN VRIENDEN
+         ===================================================================== */}
+      {pendingInvites.length > 0 && onRespondToInvite && (
+        <div className="bg-gradient-to-br from-amber-500/15 via-zinc-900 to-zinc-950 border-2 border-amber-500/50 rounded-3xl p-5 sm:p-6 shadow-xl space-y-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-400 shrink-0">
+                <Bell className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base sm:text-lg font-extrabold text-white">
+                  Kroegentocht uitnodiging{pendingInvites.length > 1 ? 'en' : ''} ({pendingInvites.length})
+                </h3>
+                <p className="text-xs text-stone-400">
+                  Kies per ontvangen kroegentocht of je deze wilt accepteren of afwijzen.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-3">
+            {pendingInvites.map((invite) => {
+              const isBusy = respondingInviteId === invite.id;
+              return (
+                <div
+                  key={invite.id}
+                  className="bg-stone-950/90 border border-stone-800 rounded-2xl p-4 flex flex-col md:flex-row md:items-center justify-between gap-4"
+                >
+                  <div className="flex items-start gap-3.5 min-w-0">
+                    {invite.senderAvatarUrl ? (
+                      <img
+                        src={invite.senderAvatarUrl}
+                        alt={invite.senderName}
+                        referrerPolicy="no-referrer"
+                        className="w-11 h-11 rounded-xl object-cover border border-amber-500/40 shrink-0"
+                      />
+                    ) : (
+                      <div className="w-11 h-11 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-300 font-extrabold text-base flex items-center justify-center shrink-0">
+                        {invite.senderName.charAt(0).toUpperCase()}
+                      </div>
+                    )}
+                    <div className="min-w-0 space-y-1">
+                      <div className="text-xs font-semibold text-amber-400">
+                        {invite.senderName} nodigt je uit voor een kroegentocht
+                      </div>
+                      <div className="text-base font-bold text-white truncate">
+                        {invite.pubCrawl.title}
+                      </div>
+                      <div className="text-xs text-stone-400 flex flex-wrap items-center gap-2">
+                        <span className="inline-flex items-center gap-1 text-stone-300 font-medium">
+                          <MapPin className="w-3.5 h-3.5 text-amber-400" />
+                          {invite.pubCrawl.city}
+                        </span>
+                        <span>•</span>
+                        <span>{invite.pubCrawl.stops.length} kroegen</span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {invite.pubCrawl.stops.slice(0, 5).map((st, idx) => (
+                          <span
+                            key={st.id || idx}
+                            className="px-2 py-0.5 rounded-lg bg-stone-900 border border-stone-800 text-[11px] text-stone-300"
+                          >
+                            {idx + 1}. {st.pubName}
+                          </span>
+                        ))}
+                        {invite.pubCrawl.stops.length > 5 && (
+                          <span className="px-2 py-0.5 rounded-lg bg-stone-900 text-[11px] text-stone-400">
+                            +{invite.pubCrawl.stops.length - 5} meer
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void onRespondToInvite(invite.id, 'accepted')}
+                      className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-stone-950 font-extrabold text-xs transition-colors cursor-pointer"
+                    >
+                      {isBusy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Check className="w-4 h-4" />
+                      )}
+                      Accepteren
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void onRespondToInvite(invite.id, 'declined')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-stone-900 hover:bg-rose-500/20 disabled:opacity-60 text-stone-300 hover:text-rose-200 border border-stone-700 hover:border-rose-500/40 font-bold text-xs transition-colors cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                      Afwijzen
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
           ACTIEVE KROEGENTOCHT DASHBOARD (Zichtbaar zodra een tocht gestart is)
          ===================================================================== */}
       {activePubCrawl && (
@@ -452,23 +629,36 @@ export const PubCrawlView: React.FC<PubCrawlViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setShowActiveRoute((prev) => !prev)}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                  showActiveRoute
+                    ? 'bg-amber-500 text-stone-950 border-amber-400 shadow-md shadow-amber-500/20'
+                    : 'bg-stone-900/90 hover:bg-stone-800 text-amber-300 border-amber-500/40'
+                }`}
+              >
+                <Navigation className="w-3.5 h-3.5" />
+                {showActiveRoute ? 'Verberg Routebeschrijving' : 'Routebeschrijving in App'}
+              </button>
               <a
                 href={buildGoogleMapsWalkingRouteUrl(activePubCrawl.pubCrawl)}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-stone-900/90 hover:bg-stone-800 text-stone-200 border border-stone-700 text-xs font-semibold transition-colors"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-stone-900/80 hover:bg-stone-800 text-stone-300 border border-stone-700 text-xs font-semibold transition-colors"
+                title="Optioneel: open deze wandelroute in Google Maps"
               >
-                <Navigation className="w-3.5 h-3.5 text-amber-400" />
-                Wandelroute op Kaart
+                <span>Google Maps</span>
                 <ExternalLink className="w-3 h-3 text-stone-400" />
               </a>
               <button
                 type="button"
                 onClick={() => {
                   onUpdateActivePubCrawl(null);
+                  setShowActiveRoute(false);
                   showToast('Actieve kroegentocht beëindigd.');
                 }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30 text-xs font-semibold transition-colors"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30 text-xs font-semibold transition-colors cursor-pointer"
               >
                 <Square className="w-3.5 h-3.5" />
                 Stop Tocht
@@ -592,6 +782,18 @@ export const PubCrawlView: React.FC<PubCrawlViewProps> = ({
               );
             })}
           </div>
+
+          {/* Interactieve Wandelroute & Routebeschrijving direct in de app */}
+          {showActiveRoute && (
+            <PubCrawlRoutePanel
+              crawl={activePubCrawl.pubCrawl}
+              currentStopIndex={activePubCrawl.currentStopIndex}
+              visitedStopIds={activePubCrawl.visitedStopIds}
+              onSelectStopIndex={handleSelectActiveStopIndex}
+              onQuickAddBeerAtLocation={onQuickAddBeerAtLocation}
+              onClose={() => setShowActiveRoute(false)}
+            />
+          )}
         </div>
       )}
 
@@ -643,56 +845,164 @@ export const PubCrawlView: React.FC<PubCrawlViewProps> = ({
           MODAL OM KROEGENTOCHT TE DELEN MET VRIENDEN
          ===================================================================== */}
       {sharingCrawl && (
-        <div className="bg-stone-900 border-2 border-amber-500/50 rounded-3xl p-5 sm:p-6 space-y-4 shadow-2xl animate-fade-in">
-          <div className="flex items-start justify-between gap-4">
-            <div>
-              <h4 className="text-lg font-bold text-white flex items-center gap-2">
-                <Share2 className="w-5 h-5 text-amber-400" />
-                Deel "{sharingCrawl.title}" met Vrienden
-              </h4>
-              <p className="text-xs text-stone-400 mt-0.5">
-                Stuur deze kroegentocht rechtstreeks naar je Cervisium-vrienden of deel hem via WhatsApp.
-              </p>
-            </div>
+        <div
+          className="fixed inset-0 z-[100] bg-black/75 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto"
+          onClick={() => setSharingCrawl(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl max-h-[90vh] overflow-y-auto bg-stone-900 border-2 border-amber-500/50 rounded-3xl p-5 sm:p-6 space-y-4 shadow-2xl animate-fade-in"
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <h4 className="text-lg font-bold text-white flex items-center gap-2">
+                  <Share2 className="w-5 h-5 text-amber-400" />
+                  Deel &quot;{sharingCrawl.title}&quot; met Vrienden
+                </h4>
+                <p className="text-xs text-stone-400 mt-0.5">
+                  Kies een of meerdere vrienden uit je vriendenlijst. Zij krijgen direct een melding in Cervisium om de kroegentocht te accepteren of af te wijzen.
+                </p>
+              </div>
             <button
               type="button"
               onClick={() => setSharingCrawl(null)}
-              className="px-3 py-1.5 rounded-xl bg-stone-800 hover:bg-stone-700 text-stone-300 text-xs font-semibold"
+              className="px-3 py-1.5 rounded-xl bg-stone-800 hover:bg-stone-700 text-stone-300 text-xs font-semibold cursor-pointer"
             >
               Sluiten
             </button>
           </div>
 
-          {/* 1. Rechtstreeks sturen naar gekoppelde Cervisium-vrienden */}
-          <div className="space-y-2">
-            <div className="text-xs font-bold uppercase tracking-wider text-stone-400 flex items-center gap-1.5">
-              <Users className="w-3.5 h-3.5 text-amber-400" />
-              Direct sturen naar jouw Cervisium-vrienden:
+          {/* 1. Uitnodigen van gekoppelde Cervisium-vrienden (multi-select + 1-klik) */}
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs font-bold uppercase tracking-wider text-stone-400 flex items-center gap-1.5">
+                <Users className="w-3.5 h-3.5 text-amber-400" />
+                Kies vrienden uit je vriendenlijst ({friends.length}):
+              </div>
+              {friends.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const unsent = friends
+                      .map((f) => f.id)
+                      .filter((id) => !sentToFriendIds.includes(id));
+                    setSelectedFriendIds((prev) =>
+                      prev.length === unsent.length ? [] : unsent
+                    );
+                  }}
+                  className="text-xs font-semibold text-amber-400 hover:text-amber-300 cursor-pointer"
+                >
+                  {selectedFriendIds.length ===
+                  friends.filter((f) => !sentToFriendIds.includes(f.id)).length &&
+                  selectedFriendIds.length > 0
+                    ? 'Deselecteer alles'
+                    : 'Selecteer iedereen'}
+                </button>
+              )}
             </div>
+
             {friends.length === 0 ? (
               <p className="text-xs text-stone-400 bg-stone-950/60 border border-stone-800 rounded-xl p-3">
-                Je hebt nog geen gekoppelde vrienden in je vriendenlijst. Gebruik hieronder de WhatsApp-knop of kopieer de deellink!
+                Je hebt nog geen gekoppelde vrienden in je vriendenlijst. Voeg eerst vrienden toe bij het tabblad Vrienden, of gebruik hieronder de WhatsApp-knop of deellink.
               </p>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
-                {friends.map((friend) => (
-                  <button
-                    key={friend.id}
-                    type="button"
-                    disabled={sharingFriendId === friend.id}
-                    onClick={() => handleShareWithCervisiumFriend(friend, sharingCrawl)}
-                    className="flex items-center justify-between gap-2 p-3 rounded-xl bg-stone-950 hover:bg-stone-800 border border-stone-800 hover:border-amber-500/40 text-left transition-all cursor-pointer"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-sm font-bold text-white truncate">{friend.name}</div>
-                      <div className="text-[11px] text-stone-400">Ontvangt direct jouw route</div>
-                    </div>
-                    <span className="px-2.5 py-1 rounded-lg bg-amber-500/20 text-amber-300 text-xs font-bold shrink-0">
-                      {sharingFriendId === friend.id ? 'Sturen...' : 'Stuur →'}
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
+                  {friends.map((friend) => {
+                    const isSent = sentToFriendIds.includes(friend.id);
+                    const isSelected = selectedFriendIds.includes(friend.id);
+                    const isSendingOne = sharingFriendId === friend.id;
+                    return (
+                      <div
+                        key={friend.id}
+                        onClick={() => {
+                          if (!isSent && !isSendingOne) toggleSelectFriend(friend.id);
+                        }}
+                        className={`flex items-center justify-between gap-2.5 p-3 rounded-2xl border text-left transition-all ${
+                          isSent
+                            ? 'bg-emerald-500/10 border-emerald-500/40'
+                            : isSelected
+                            ? 'bg-amber-500/15 border-amber-400 cursor-pointer'
+                            : 'bg-stone-950 hover:bg-stone-800/80 border-stone-800 hover:border-amber-500/40 cursor-pointer'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div
+                            className={`w-5 h-5 rounded-md border flex items-center justify-center shrink-0 transition-colors ${
+                              isSent
+                                ? 'bg-emerald-500 border-emerald-400 text-stone-950'
+                                : isSelected
+                                ? 'bg-amber-500 border-amber-400 text-stone-950'
+                                : 'bg-stone-900 border-stone-700 text-transparent'
+                            }`}
+                          >
+                            <Check className="w-3.5 h-3.5 stroke-[3]" />
+                          </div>
+                          {friend.avatarUrl ? (
+                            <img
+                              src={friend.avatarUrl}
+                              alt={friend.name}
+                              referrerPolicy="no-referrer"
+                              className="w-8 h-8 rounded-lg object-cover border border-stone-700 shrink-0"
+                            />
+                          ) : (
+                            <div className="w-8 h-8 rounded-lg bg-amber-500/20 text-amber-300 font-bold text-xs flex items-center justify-center shrink-0">
+                              {friend.name.charAt(0).toUpperCase()}
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <div className="text-sm font-bold text-white truncate">
+                              {friend.name}
+                            </div>
+                            <div className="text-[11px] text-stone-400 truncate">
+                              {isSent
+                                ? 'Uitnodiging verstuurd ✓'
+                                : 'Krijgt melding om te kiezen'}
+                            </div>
+                          </div>
+                        </div>
+
+                        {!isSent && (
+                          <button
+                            type="button"
+                            disabled={isSendingOne || isSendingBatchInvites}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleShareWithCervisiumFriend(friend, sharingCrawl);
+                            }}
+                            className="px-2.5 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/35 text-amber-300 text-xs font-bold shrink-0 cursor-pointer"
+                          >
+                            {isSendingOne ? '...' : 'Stuur'}
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {selectedFriendIds.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                    <span className="text-xs text-stone-300">
+                      <strong>{selectedFriendIds.length}</strong>{' '}
+                      {selectedFriendIds.length === 1 ? 'vriend' : 'vrienden'} geselecteerd
                     </span>
-                  </button>
-                ))}
-              </div>
+                    <button
+                      type="button"
+                      disabled={isSendingBatchInvites}
+                      onClick={() => void handleShareWithSelectedFriends(sharingCrawl)}
+                      className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 disabled:opacity-60 text-stone-950 font-extrabold text-xs shadow-lg shadow-amber-500/20 transition-all cursor-pointer"
+                    >
+                      {isSendingBatchInvites ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Send className="w-4 h-4" />
+                      )}
+                      Verstuur uitnodiging naar {selectedFriendIds.length}{' '}
+                      {selectedFriendIds.length === 1 ? 'vriend' : 'vrienden'}
+                    </button>
+                  </div>
+                )}
+              </>
             )}
           </div>
 
@@ -722,7 +1032,8 @@ export const PubCrawlView: React.FC<PubCrawlViewProps> = ({
                   Kopieer Deellink
                 </>
               )}
-            </button>
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -872,14 +1183,27 @@ export const PubCrawlView: React.FC<PubCrawlViewProps> = ({
                     onClick={() => {
                       onSavePubCrawl(generatedCrawl);
                       onStartPubCrawl(generatedCrawl);
+                      setShowActiveRoute(true);
+                      window.scrollTo({ top: 0, behavior: 'smooth' });
                       showToast(
-                        `Kroegentocht in ${generatedCrawl.city} gestart! Je kunt nu bij elk biertje met 1 klik de kroeg aanvinken.`
+                        `Kroegentocht in ${generatedCrawl.city} gestart! De wandelroute staat direct voor je klaar.`
                       );
                     }}
                     className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-xs sm:text-sm shadow-md transition-all cursor-pointer"
                   >
                     <Play className="w-4 h-4 fill-current" />
                     Start Kroegentocht
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={isGenerating}
+                    onClick={() => void handleGenerate(undefined, generatedCrawl.city)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-stone-800 hover:bg-stone-700 disabled:opacity-60 text-stone-100 border border-stone-700 text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+                    title="Stel een nieuwe combinatie van kroegen samen in deze stad"
+                  >
+                    <RefreshCw className={`w-4 h-4 text-amber-400 ${isGenerating ? 'animate-spin' : ''}`} />
+                    Andere kroegen
                   </button>
 
                   <button
@@ -893,7 +1217,20 @@ export const PubCrawlView: React.FC<PubCrawlViewProps> = ({
 
                   <button
                     type="button"
-                    onClick={() => setSharingCrawl(generatedCrawl)}
+                    onClick={() => setShowGeneratedRoute((prev) => !prev)}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-bold border transition-colors cursor-pointer ${
+                      showGeneratedRoute
+                        ? 'bg-amber-500/20 border-amber-400 text-amber-300'
+                        : 'bg-stone-800 hover:bg-stone-700 text-stone-100 border-stone-700'
+                    }`}
+                  >
+                    <MapIcon className="w-4 h-4 text-amber-400" />
+                    {showGeneratedRoute ? 'Verberg Route' : 'Routebeschrijving in App'}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => openShareModal(generatedCrawl)}
                     className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-stone-800 hover:bg-stone-700 text-stone-100 border border-stone-700 text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
                   >
                     <Share2 className="w-4 h-4 text-amber-400" />
@@ -955,20 +1292,37 @@ export const PubCrawlView: React.FC<PubCrawlViewProps> = ({
                 ))}
               </div>
 
+              {showGeneratedRoute && (
+                <PubCrawlRoutePanel
+                  crawl={generatedCrawl}
+                  onQuickAddBeerAtLocation={onQuickAddBeerAtLocation}
+                  onClose={() => setShowGeneratedRoute(false)}
+                />
+              )}
+
               <div className="pt-2 flex items-center justify-between flex-wrap gap-3 text-xs text-stone-400">
                 <span>
                   Tip: Klik op <strong>Start Kroegentocht</strong> zodat deze kroegen direct als snelkeuze-knoppen verschijnen wanneer je een biertje aanmeldt!
                 </span>
-                <a
-                  href={buildGoogleMapsWalkingRouteUrl(generatedCrawl)}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 text-amber-400 hover:text-amber-300 font-semibold"
-                >
-                  <Navigation className="w-3.5 h-3.5" />
-                  Bekijk wandelroute in Google Maps
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </a>
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setShowGeneratedRoute((prev) => !prev)}
+                    className="inline-flex items-center gap-1.5 text-amber-400 hover:text-amber-300 font-bold cursor-pointer"
+                  >
+                    <Navigation className="w-3.5 h-3.5" />
+                    {showGeneratedRoute ? 'Routebeschrijving verbergen' : 'Bekijk routebeschrijving in de app'}
+                  </button>
+                  <a
+                    href={buildGoogleMapsWalkingRouteUrl(generatedCrawl)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-stone-400 hover:text-stone-200 font-medium"
+                  >
+                    <span>Optioneel: Google Maps</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
               </div>
             </div>
           )}
@@ -1300,8 +1654,10 @@ export const PubCrawlView: React.FC<PubCrawlViewProps> = ({
                           type="button"
                           onClick={() => {
                             onStartPubCrawl(crawl);
+                            setShowActiveRoute(true);
+                            window.scrollTo({ top: 0, behavior: 'smooth' });
                             showToast(
-                              `Kroegentocht "${crawl.title}" is gestart! De kroegen staan klaar bij het aanmelden van je bieren.`
+                              `Kroegentocht "${crawl.title}" is gestart! De wandelroute staat direct voor je klaar.`
                             );
                           }}
                           className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-xs transition-colors cursor-pointer"
@@ -1312,22 +1668,27 @@ export const PubCrawlView: React.FC<PubCrawlViewProps> = ({
 
                         <button
                           type="button"
-                          onClick={() => setSharingCrawl(crawl)}
+                          onClick={() => openShareModal(crawl)}
                           className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-stone-800 hover:bg-stone-700 text-stone-200 border border-stone-700 text-xs font-semibold transition-colors cursor-pointer"
                         >
                           <Share2 className="w-3.5 h-3.5 text-amber-400" />
                           Delen
                         </button>
 
-                        <a
-                          href={buildGoogleMapsWalkingRouteUrl(crawl)}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-stone-800 hover:bg-stone-700 text-stone-200 border border-stone-700 text-xs font-semibold transition-colors"
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setOpenRouteCrawlId((prev) => (prev === crawl.id ? null : crawl.id))
+                          }
+                          className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                            openRouteCrawlId === crawl.id
+                              ? 'bg-amber-500/20 border-amber-400 text-amber-300'
+                              : 'bg-stone-800 hover:bg-stone-700 text-stone-200 border-stone-700'
+                          }`}
                         >
                           <Navigation className="w-3.5 h-3.5 text-amber-400" />
-                          Route
-                        </a>
+                          {openRouteCrawlId === crawl.id ? 'Verberg Route' : 'Route in App'}
+                        </button>
 
                         <button
                           type="button"
@@ -1381,6 +1742,26 @@ export const PubCrawlView: React.FC<PubCrawlViewProps> = ({
                         </div>
                       ))}
                     </div>
+
+                    {/* In-app wandelroute & Nederlandse routebeschrijving voor deze opgeslagen kroegentocht */}
+                    {openRouteCrawlId === crawl.id && (
+                      <div className="pt-2">
+                        <PubCrawlRoutePanel
+                          crawl={crawl}
+                          currentStopIndex={
+                            isCurrentlyActive ? activePubCrawl?.currentStopIndex : undefined
+                          }
+                          visitedStopIds={
+                            isCurrentlyActive ? activePubCrawl?.visitedStopIds || [] : []
+                          }
+                          onSelectStopIndex={
+                            isCurrentlyActive ? handleSelectActiveStopIndex : undefined
+                          }
+                          onQuickAddBeerAtLocation={onQuickAddBeerAtLocation}
+                          onClose={() => setOpenRouteCrawlId(null)}
+                        />
+                      </div>
+                    )}
                   </div>
                 );
               })}

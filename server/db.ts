@@ -105,6 +105,20 @@ class CentralDatabaseClient {
   private memoryFriends = new Map<string, Set<string>>();
   private memoryFriendTimestamps = new Map<string, string>();
   private memorySystemSettings = new Map<string, string>();
+  private memoryPubCrawlInvites = new Map<
+    string,
+    {
+      id: string;
+      senderId: string;
+      senderName: string;
+      senderAvatarUrl?: string;
+      recipientId: string;
+      pubCrawl: Record<string, unknown>;
+      status: 'pending' | 'accepted' | 'declined';
+      createdAt: string;
+      respondedAt?: string;
+    }
+  >();
 
   public isPostgresConfigured(): boolean {
     const url = process.env.DATABASE_URL?.trim();
@@ -168,6 +182,21 @@ class CentralDatabaseClient {
             value TEXT NOT NULL,
             updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
           );
+
+          CREATE TABLE IF NOT EXISTS pub_crawl_invites (
+            id VARCHAR(128) PRIMARY KEY,
+            sender_id VARCHAR(128) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            recipient_id VARCHAR(128) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            sender_name VARCHAR(120) NOT NULL,
+            sender_avatar_url TEXT,
+            pub_crawl JSONB NOT NULL,
+            status VARCHAR(20) NOT NULL DEFAULT 'pending',
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            responded_at TIMESTAMPTZ
+          );
+
+          CREATE INDEX IF NOT EXISTS idx_pub_crawl_invites_recipient_status
+            ON pub_crawl_invites(recipient_id, status);
         `);
 
         this.initialized = true;
@@ -1301,6 +1330,58 @@ class CentralDatabaseClient {
   }
 
   /**
+   * AVG / GDPR recht op vergetelheid: verwijdert het volledige account van een gebruiker
+   * inclusief alle collecties, vriendschappen en kroegentocht-uitnodigingen.
+   */
+  public async deleteUserAccount(userId: string): Promise<boolean> {
+    await this.init();
+    if (!isValidServerId(userId)) return false;
+
+    if (this.pool) {
+      const client = await this.pool.connect();
+      try {
+        await client.query('BEGIN');
+        await client.query('DELETE FROM user_records WHERE user_id = $1', [userId]);
+        await client.query(
+          'DELETE FROM user_friends WHERE user_id = $1 OR friend_id = $1',
+          [userId]
+        );
+        await client.query(
+          'DELETE FROM pub_crawl_invites WHERE sender_id = $1 OR recipient_id = $1',
+          [userId]
+        );
+        await client.query('DELETE FROM users WHERE id = $1', [userId]);
+        await client.query('COMMIT');
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        console.warn('[Database] deleteUserAccount fout:', err instanceof Error ? err.message : err);
+        throw err;
+      } finally {
+        client.release();
+      }
+    }
+
+    this.memoryCollections.delete(userId);
+    this.memoryUsers.delete(userId);
+    this.memoryFriends.delete(userId);
+    for (const friendSet of this.memoryFriends.values()) {
+      friendSet.delete(userId);
+    }
+    for (const key of Array.from(this.memoryFriendTimestamps.keys())) {
+      if (key.startsWith(`${userId}:`) || key.endsWith(`:${userId}`)) {
+        this.memoryFriendTimestamps.delete(key);
+      }
+    }
+    for (const [invId, inv] of Array.from(this.memoryPubCrawlInvites.entries())) {
+      if (inv.senderId === userId || inv.recipientId === userId) {
+        this.memoryPubCrawlInvites.delete(invId);
+      }
+    }
+
+    return true;
+  }
+
+  /**
    * Synchroniseert de collecties van een ingelogde gebruiker rechtstreeks naar de server-database via UPSERT.
    * Wist NOOIT bestaande records wanneer een gebruiker vanaf een nieuw domein of nieuw apparaat met lege localStorage inlogt.
    */
@@ -1389,14 +1470,49 @@ class CentralDatabaseClient {
     this.memorySystemSettings.set(key, value);
   }
 
+  public async areUsersFriends(userId: string, friendId: string): Promise<boolean> {
+    await this.init();
+    if (!isValidServerId(userId) || !isValidServerId(friendId) || userId === friendId) {
+      return false;
+    }
+    if (this.pool) {
+      try {
+        const res = await this.pool.query(
+          `SELECT 1 FROM user_friends WHERE user_id = $1 AND friend_id = $2 AND status = 'accepted' LIMIT 1`,
+          [userId, friendId]
+        );
+        if (res.rows.length > 0) return true;
+      } catch {
+        // fallback to memory
+      }
+    }
+    return Boolean(this.memoryFriends.get(userId)?.has(friendId));
+  }
+
   public async sharePubCrawlWithFriend(
     senderUserId: string,
     friendId: string,
     rawPubCrawl: Record<string, unknown>
-  ): Promise<{ success: boolean; message: string; sharedCrawl?: Record<string, unknown> }> {
+  ): Promise<{
+    success: boolean;
+    message: string;
+    invite?: Record<string, unknown>;
+    sharedCrawl?: Record<string, unknown>;
+  }> {
     await this.init();
     if (!isValidServerId(senderUserId) || !isValidServerId(friendId)) {
       return { success: false, message: 'Ongeldige gebruiker of vriend.' };
+    }
+    if (senderUserId === friendId) {
+      return { success: false, message: 'Je kunt een kroegentocht niet met jezelf delen.' };
+    }
+
+    const isFriend = await this.areUsersFriends(senderUserId, friendId);
+    if (!isFriend) {
+      return {
+        success: false,
+        message: 'Je kunt alleen kroegentochten sturen naar vrienden in je vriendenlijst.',
+      };
     }
 
     const sender = await this.getUserById(senderUserId);
@@ -1410,30 +1526,215 @@ class CentralDatabaseClient {
       `crawl_shared_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       'crawl'
     );
-    const payloadWithMeta: Record<string, unknown> = {
+    const sanitizedCrawl = sanitizeCollectionRecord('pubCrawls', crawlId, friend.id, {
       ...rawPubCrawl,
       id: crawlId,
       userId: friend.id,
       sharedBy: senderName,
       createdAt: new Date().toISOString(),
-    };
-
-    const saved = await this.insertRecordIfNotExists(
-      friend.id,
-      'pubCrawls',
-      crawlId,
-      payloadWithMeta,
-      false
-    );
-    if (!saved) {
-      return { success: false, message: 'Kroegentocht kon niet worden opgeslagen bij je vriend.' };
+    });
+    if (!sanitizedCrawl) {
+      return { success: false, message: 'Ongeldige kroegentocht (geen geldige kroegen gevonden).' };
     }
 
-    const sanitized = sanitizeCollectionRecord('pubCrawls', crawlId, friend.id, payloadWithMeta);
+    const inviteId = sanitizeServerId(
+      `crawl_inv_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      'inv'
+    );
+    const createdAt = new Date().toISOString();
+    const inviteRecord = {
+      id: inviteId,
+      senderId: senderUserId,
+      senderName,
+      senderAvatarUrl: sender?.avatarUrl,
+      recipientId: friend.id,
+      pubCrawl: sanitizedCrawl,
+      status: 'pending' as const,
+      createdAt,
+    };
+
+    if (this.pool) {
+      try {
+        await this.pool.query(
+          `INSERT INTO pub_crawl_invites
+            (id, sender_id, recipient_id, sender_name, sender_avatar_url, pub_crawl, status, created_at)
+           VALUES ($1, $2, $3, $4, $5, $6::jsonb, 'pending', NOW())`,
+          [
+            inviteRecord.id,
+            inviteRecord.senderId,
+            inviteRecord.recipientId,
+            inviteRecord.senderName,
+            inviteRecord.senderAvatarUrl || null,
+            JSON.stringify(inviteRecord.pubCrawl),
+          ]
+        );
+      } catch (err) {
+        console.warn('[Database] sharePubCrawlWithFriend SQL fout:', err);
+      }
+    }
+
+    this.memoryPubCrawlInvites.set(inviteRecord.id, inviteRecord);
+
     return {
       success: true,
-      message: `Kroegentocht gedeeld met ${friend.name}!`,
-      sharedCrawl: sanitized || payloadWithMeta,
+      message: `Uitnodiging verstuurd naar ${friend.name}! ${friend.name} krijgt een melding om de kroegentocht te accepteren of af te wijzen.`,
+      invite: inviteRecord,
+      sharedCrawl: sanitizedCrawl,
+    };
+  }
+
+  public async getPendingPubCrawlInvites(userId: string): Promise<Array<Record<string, unknown>>> {
+    await this.init();
+    if (!isValidServerId(userId)) return [];
+
+    if (this.pool) {
+      try {
+        const res = await this.pool.query(
+          `SELECT id, sender_id, recipient_id, sender_name, sender_avatar_url, pub_crawl, status, created_at, responded_at
+           FROM pub_crawl_invites
+           WHERE recipient_id = $1 AND status = 'pending'
+           ORDER BY created_at DESC
+           LIMIT 30`,
+          [userId]
+        );
+        return res.rows.map((r) => ({
+          id: String(r.id),
+          senderId: String(r.sender_id),
+          recipientId: String(r.recipient_id),
+          senderName: String(r.sender_name || 'Een biervriend'),
+          senderAvatarUrl: r.sender_avatar_url ? String(r.sender_avatar_url) : undefined,
+          pubCrawl: r.pub_crawl as Record<string, unknown>,
+          status: String(r.status || 'pending'),
+          createdAt: new Date(r.created_at).toISOString(),
+          respondedAt: r.responded_at ? new Date(r.responded_at).toISOString() : undefined,
+        }));
+      } catch (err) {
+        console.warn('[Database] getPendingPubCrawlInvites SQL fout:', err);
+      }
+    }
+
+    return Array.from(this.memoryPubCrawlInvites.values())
+      .filter((inv) => inv.recipientId === userId && inv.status === 'pending')
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  }
+
+  public async respondToPubCrawlInvite(
+    userId: string,
+    inviteId: string,
+    decision: 'accepted' | 'declined'
+  ): Promise<{
+    success: boolean;
+    message: string;
+    decision: 'accepted' | 'declined';
+    pubCrawl?: Record<string, unknown>;
+  }> {
+    await this.init();
+    if (!isValidServerId(userId) || !isValidServerId(inviteId)) {
+      return { success: false, message: 'Ongeldige uitnodiging.', decision };
+    }
+
+    let invite: {
+      id: string;
+      senderId: string;
+      senderName: string;
+      recipientId: string;
+      pubCrawl: Record<string, unknown>;
+      status: string;
+    } | null = null;
+
+    if (this.pool) {
+      try {
+        const res = await this.pool.query(
+          `SELECT id, sender_id, recipient_id, sender_name, pub_crawl, status
+           FROM pub_crawl_invites
+           WHERE id = $1 AND recipient_id = $2
+           LIMIT 1`,
+          [inviteId, userId]
+        );
+        if (res.rows.length > 0) {
+          const r = res.rows[0];
+          invite = {
+            id: String(r.id),
+            senderId: String(r.sender_id),
+            recipientId: String(r.recipient_id),
+            senderName: String(r.sender_name || 'Een biervriend'),
+            pubCrawl: r.pub_crawl as Record<string, unknown>,
+            status: String(r.status),
+          };
+        }
+      } catch (err) {
+        console.warn('[Database] respondToPubCrawlInvite lookup fout:', err);
+      }
+    }
+
+    if (!invite) {
+      const mem = this.memoryPubCrawlInvites.get(inviteId);
+      if (mem && mem.recipientId === userId) {
+        invite = mem;
+      }
+    }
+
+    if (!invite) {
+      return { success: false, message: 'Uitnodiging niet gevonden.', decision };
+    }
+
+    if (invite.status !== 'pending') {
+      return {
+        success: false,
+        message: 'Deze uitnodiging is al verwerkt.',
+        decision,
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+
+    if (this.pool) {
+      try {
+        await this.pool.query(
+          `UPDATE pub_crawl_invites SET status = $1, responded_at = NOW() WHERE id = $2 AND recipient_id = $3`,
+          [decision, inviteId, userId]
+        );
+      } catch (err) {
+        console.warn('[Database] respondToPubCrawlInvite update fout:', err);
+      }
+    }
+
+    const memInvite = this.memoryPubCrawlInvites.get(inviteId);
+    if (memInvite) {
+      memInvite.status = decision;
+      memInvite.respondedAt = nowIso;
+    }
+
+    if (decision === 'declined') {
+      return {
+        success: true,
+        decision: 'declined',
+        message: `Uitnodiging van ${invite.senderName} afgewezen.`,
+      };
+    }
+
+    // Bij accepteren: sla de kroegentocht op in de collectie van de ontvanger
+    const rawCrawl = invite.pubCrawl || {};
+    const crawlId = sanitizeServerId(
+      rawCrawl.id || `crawl_acc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      'crawl'
+    );
+    const payloadWithMeta: Record<string, unknown> = {
+      ...rawCrawl,
+      id: crawlId,
+      userId,
+      sharedBy: invite.senderName,
+      createdAt: nowIso,
+    };
+
+    await this.insertRecordIfNotExists(userId, 'pubCrawls', crawlId, payloadWithMeta, false);
+    const sanitized = sanitizeCollectionRecord('pubCrawls', crawlId, userId, payloadWithMeta);
+
+    return {
+      success: true,
+      decision: 'accepted',
+      pubCrawl: sanitized || payloadWithMeta,
+      message: `Kroegentocht van ${invite.senderName} geaccepteerd en opgeslagen!`,
     };
   }
 }

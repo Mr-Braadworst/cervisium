@@ -77,7 +77,7 @@ export const BeerModal: React.FC<BeerModalProps> = ({
   const [name, setName] = useState('');
   const [brewery, setBrewery] = useState('');
   const [categoryId, setCategoryId] = useState('');
-  const [abv, setAbv] = useState<number>(6.5);
+  const [abvInput, setAbvInput] = useState<string>('');
   const [rating, setRating] = useState<number>(8.0);
   const [location, setLocation] = useState('');
   const [servingType, setServingType] = useState<'tap' | 'fles' | 'blik' | undefined>(undefined);
@@ -252,7 +252,7 @@ export const BeerModal: React.FC<BeerModalProps> = ({
       setName(initialBeer.name);
       setBrewery(initialBeer.brewery || '');
       setCategoryId(initialBeer.categoryId);
-      setAbv(initialBeer.abv);
+      setAbvInput(initialBeer.abv > 0 ? String(initialBeer.abv) : '');
       setFavorite(!!initialBeer.favorite);
       setPhotoUrl(initialBeer.photoUrl || initialTasting?.photoUrl);
       setDateAdded(
@@ -270,7 +270,7 @@ export const BeerModal: React.FC<BeerModalProps> = ({
       setName('');
       setBrewery('');
       setCategoryId('');
-      setAbv(0);
+      setAbvInput('');
       setRating(8.0);
       const currentActiveStop =
         activePubCrawl?.pubCrawl?.stops?.[activePubCrawl.currentStopIndex] ||
@@ -316,7 +316,7 @@ export const BeerModal: React.FC<BeerModalProps> = ({
     setName(b.name);
     if (b.brewery) setBrewery(b.brewery);
     if (b.categoryId) setCategoryId(b.categoryId);
-    if (b.abv) setAbv(b.abv);
+    if (b.abv) setAbvInput(String(b.abv));
     setShowNameSuggestions(false);
   };
 
@@ -342,7 +342,11 @@ export const BeerModal: React.FC<BeerModalProps> = ({
         name: name.trim(),
         brewery: brewery.trim(),
         categoryId,
-        abv: Number(abv) || 0,
+        abv: (() => {
+          const parsed = Number.parseFloat(abvInput.replace(',', '.'));
+          if (!Number.isFinite(parsed) || parsed < 0) return 0;
+          return Math.min(40, Math.round(parsed * 10) / 10);
+        })(),
         favorite,
         photoUrl,
       },
@@ -724,13 +728,17 @@ export const BeerModal: React.FC<BeerModalProps> = ({
               </label>
               <div className="relative">
                 <input
-                  type="number"
-                  step="0.1"
-                  min="0"
-                  max="40"
-                  value={abv}
-                  onChange={(e) => setAbv(parseFloat(e.target.value) || 0)}
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-zinc-700 text-zinc-100 text-sm focus:outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500"
+                  type="text"
+                  inputMode="decimal"
+                  value={abvInput}
+                  placeholder="Bijv. 6,5"
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    if (raw === '' || /^[0-9]*[.,]?[0-9]*$/.test(raw)) {
+                      setAbvInput(raw);
+                    }
+                  }}
+                  className="w-full px-3.5 py-2.5 pr-16 rounded-xl bg-zinc-950 border border-zinc-700 text-zinc-100 placeholder-zinc-500 text-sm focus:outline-none focus:border-amber-500 focus:ring-1 focus:ring-amber-500"
                 />
                 <span className="absolute right-3.5 top-1/2 -translate-y-1/2 text-xs text-zinc-400 font-semibold">
                   % vol

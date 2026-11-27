@@ -33,7 +33,11 @@ import {
   Rows3,
   Maximize2,
   Globe,
+  Trash2,
+  Scale,
+  Cookie,
 } from 'lucide-react';
+import { LegalTab } from './LegalPrivacyModal';
 
 interface GalleryPhotoItem {
   id: string;
@@ -62,6 +66,8 @@ interface SettingsViewProps {
   onDataImported: (importedData?: ImportedBackupPayload) => Promise<void> | void;
   onResetToSampleData: () => void;
   onClearAllData: () => void;
+  onDeleteAccount?: () => Promise<void> | void;
+  onOpenLegalModal?: (tab: LegalTab) => void;
   onLogout: () => void;
   onUpdateBeerPhotoPosition?: (
     beerId: string,
@@ -86,6 +92,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   onDataImported,
   onResetToSampleData,
   onClearAllData,
+  onDeleteAccount,
+  onOpenLegalModal,
   onLogout,
   onUpdateBeerPhotoPosition,
   onUpdateGlass,
@@ -94,6 +102,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [profileSavedMsg, setProfileSavedMsg] = useState<string | null>(null);
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [confirmDeleteAccount, setConfirmDeleteAccount] = useState(false);
+  const [isDeletingAccount, setIsDeletingAccount] = useState(false);
 
   useEffect(() => {
     setDisplayName(activeUser.name);
@@ -206,7 +216,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       | 'showExtrasDealBadge'
       | 'showNavCollectionCounts'
       | 'showExtrasTab'
-      | 'showDealScanner'
     >
   ) => {
     onUpdateSettings({
@@ -625,34 +634,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   />
                 </button>
               </div>
-
-              {/* Toggle 4: Deal Scanner tonen bij Bier & Kroeg Acties */}
-              <div className="p-4 rounded-xl bg-zinc-950/80 border border-zinc-800 flex items-center justify-between gap-4">
-                <div>
-                  <span className="text-sm font-bold text-zinc-100 block">
-                    Deal Scanner balk tonen bij Bier &amp; Kroeg Acties
-                  </span>
-                  <p className="text-xs text-zinc-400 mt-0.5 leading-relaxed">
-                    Toont de 1-Klik Deal Scanner bovenaan het acties-overzicht om nieuwe kroegdeals te zoeken.
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={settings.showDealScanner}
-                  onClick={() => toggleSetting('showDealScanner')}
-                  className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
-                    settings.showDealScanner ? 'bg-amber-500' : 'bg-zinc-700'
-                  }`}
-                >
-                  <span
-                    className={`pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow-md ring-0 transition duration-200 ease-in-out ${
-                      settings.showDealScanner ? 'translate-x-5' : 'translate-x-0'
-                    }`}
-                  />
-                </button>
-              </div>
             </div>
           </div>
 
@@ -911,6 +892,109 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 </div>
               )}
             </div>
+          </div>
+
+          {/* AVG / Privacy, Cookies & Recht op Vergetelheid */}
+          <div className="bg-zinc-900/90 border border-zinc-800 rounded-2xl p-5 sm:p-6 shadow-lg space-y-4">
+            <div className="flex items-center gap-2.5 pb-3 border-b border-zinc-800">
+              <div className="p-2 rounded-xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                <ShieldCheck className="w-4 h-4" />
+              </div>
+              <div>
+                <h2 className="text-base font-extrabold text-zinc-100">
+                  Privacy, AVG &amp; Wetgeving (EU / NL)
+                </h2>
+                <p className="text-xs text-zinc-400">
+                  Geen trackingcookies, geen web-scraping en volledige controle over jouw gegevens
+                </p>
+              </div>
+            </div>
+
+            {onOpenLegalModal && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={() => onOpenLegalModal('privacy')}
+                  className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-zinc-950 hover:bg-zinc-800 text-zinc-200 border border-zinc-800 transition-colors cursor-pointer"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                  Privacy (AVG)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenLegalModal('cookies')}
+                  className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-zinc-950 hover:bg-zinc-800 text-zinc-200 border border-zinc-800 transition-colors cursor-pointer"
+                >
+                  <Cookie className="w-3.5 h-3.5 text-amber-400" />
+                  Cookies
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenLegalModal('terms')}
+                  className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold bg-zinc-950 hover:bg-zinc-800 text-zinc-200 border border-zinc-800 transition-colors cursor-pointer"
+                >
+                  <Scale className="w-3.5 h-3.5 text-amber-400" />
+                  NIX18 &amp; Voorwaarden
+                </button>
+              </div>
+            )}
+
+            {onDeleteAccount && (
+              <div className="pt-3 border-t border-zinc-800 space-y-2.5">
+                <div className="text-xs text-zinc-400 leading-relaxed">
+                  <strong className="text-zinc-200 block mb-0.5">
+                    Recht op vergetelheid (art. 17 AVG)
+                  </strong>
+                  Wil je volledig stoppen met Cervisium? Hiermee verwijder je definitief je account,
+                  alle bieren, foto&apos;s, glazen, kroegentochten en vriendenkoppelingen van onze
+                  servers en uit je browser.
+                </div>
+
+                {!confirmDeleteAccount ? (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteAccount(true)}
+                    className="w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/35 text-rose-300 text-xs font-bold transition-colors cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Account &amp; alle gegevens definitief verwijderen
+                  </button>
+                ) : (
+                  <div className="p-3 rounded-xl bg-rose-950/50 border border-rose-500/50 space-y-2.5">
+                    <p className="text-xs text-rose-200 font-semibold">
+                      Weet je het heel zeker? Dit kan niet ongedaan worden gemaakt. Download
+                      eventueel eerst een JSON back-up hierboven.
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={isDeletingAccount}
+                        onClick={async () => {
+                          setIsDeletingAccount(true);
+                          try {
+                            await onDeleteAccount();
+                          } finally {
+                            setIsDeletingAccount(false);
+                            setConfirmDeleteAccount(false);
+                          }
+                        }}
+                        className="flex-1 px-3 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white text-xs font-extrabold transition-colors cursor-pointer"
+                      >
+                        {isDeletingAccount ? 'Account verwijderen...' : 'Ja, definitief verwijderen'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isDeletingAccount}
+                        onClick={() => setConfirmDeleteAccount(false)}
+                        className="px-3 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold transition-colors cursor-pointer"
+                      >
+                        Annuleer
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
       </div>

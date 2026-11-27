@@ -1230,6 +1230,56 @@ export async function clearServerCollectionsNow(userId?: string): Promise<boolea
   }
 }
 
+export async function deleteUserAccountCompletely(userId: string): Promise<boolean> {
+  if (!isValidEntityId(userId)) return false;
+  const existingTimer = syncTimers.get(userId);
+  if (existingTimer) {
+    clearTimeout(existingTimer);
+    syncTimers.delete(userId);
+  }
+
+  let serverDeleted = false;
+  try {
+    const headers = await buildServerAuthHeaders(false);
+    const res = await fetch('/api/me/account', {
+      method: 'DELETE',
+      credentials: 'include',
+      headers,
+    });
+    serverDeleted = res.ok;
+  } catch {
+    serverDeleted = false;
+  }
+
+  memoryCollections.delete(userId);
+  try {
+    const keysToRemove = [
+      `bierlog_categories_${userId}`,
+      `bierlog_beers_${userId}`,
+      `bierlog_tastings_${userId}`,
+      `bierlog_glasses_${userId}`,
+      `bierlog_sessions_${userId}`,
+      `bierlog_settings_${userId}`,
+      `cervisium_pub_crawls_${userId}`,
+      `cervisium_active_pub_crawl_${userId}`,
+      `bierlog_active_session_${userId}`,
+    ];
+    for (const k of keysToRemove) {
+      localStorage.removeItem(k);
+    }
+
+    const remainingUsers = getAllUsers().filter((u) => u.id !== userId);
+    localStorage.setItem(USERS_STORAGE_KEY, JSON.stringify(remainingUsers));
+    if (localStorage.getItem(ACTIVE_USER_ID_KEY) === userId) {
+      localStorage.removeItem(ACTIVE_USER_ID_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+
+  return serverDeleted;
+}
+
 export async function pushUserRecordsToServerNow(
   userId: string,
   userMeta?: { email?: string; name?: string }

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { UserAccount, FriendUser, Category, Beer, Tasting, BeerGlass, PubGlassDeal, UserSettings, PubCrawl, ActivePubCrawlState } from './types';
+import { UserAccount, FriendUser, Category, Beer, Tasting, BeerGlass, PubGlassDeal, UserSettings, PubCrawl, PubCrawlInvite, ActivePubCrawlState } from './types';
 import { FriendsView } from './components/FriendsView';
 import { fetchFriendRecords, acceptFriendInvite, fetchFriendsList } from './services/friendsService';
 import {
@@ -10,6 +10,8 @@ import {
   syncPubCrawlsToServer,
   deletePubCrawlFromServer,
   decodePubCrawlShareParam,
+  fetchPendingPubCrawlInvites,
+  respondToPubCrawlInviteApi,
 } from './services/pubCrawlService';
 import confetti from 'canvas-confetti';
 import {
@@ -46,6 +48,7 @@ import {
   syncUserWithServerDatabase,
   pushUserRecordsToServerNow,
   clearServerCollectionsNow,
+  deleteUserAccountCompletely,
   registerKnownUserLocally,
 } from './services/storage';
 
@@ -97,11 +100,13 @@ import { BeerGlassesView } from './components/BeerGlassesView';
 import { ExtrasHubView } from './components/ExtrasHubView';
 import { SettingsView } from './components/SettingsView';
 import { AdminPanelView } from './components/AdminPanelView';
+import { AgeGateModal, isAgeVerified } from './components/AgeGateModal';
+import { LegalPrivacyModal, LegalTab } from './components/LegalPrivacyModal';
 import { isSuperAdmin, AdminUserSummary } from './services/adminService';
 import { setLanguagePreference } from './utils/i18n';
 import { getCanonicalUserIdForEmail } from './utils/security';
 import { useAppVersion } from './version';
-import { Eye, ShieldCheck, ArrowLeft, Users, UserPlus, CheckCircle2, X, Compass, MapPin, Plus } from 'lucide-react';
+import { Eye, ShieldCheck, ArrowLeft, Users, UserPlus, CheckCircle2, X, Compass, MapPin, Plus, Bell, Check } from 'lucide-react';
 
 function isClientFirestoreEnabled(): boolean {
   const env = (import.meta as unknown as { env?: Record<string, string | undefined> }).env || {};
@@ -126,6 +131,8 @@ export default function App() {
   const [glasses, setGlasses] = useState<BeerGlass[]>(() =>
     activeUser ? getGlasses(activeUser.id) : []
   );
+  const [ageVerified, setAgeVerified] = useState<boolean>(() => isAgeVerified());
+  const [legalModalTab, setLegalModalTab] = useState<LegalTab | null>(null);
   const [pubDeals, setPubDeals] = useState<PubGlassDeal[]>(() => getStoredPubDeals());
   const [savedPubCrawls, setSavedPubCrawls] = useState<PubCrawl[]>(() =>
     activeUser ? loadPubCrawlsForUser(activeUser.id) : []
@@ -134,6 +141,9 @@ export default function App() {
     activeUser ? loadActivePubCrawl(activeUser.id) : null
   );
   const [friendsList, setFriendsList] = useState<FriendUser[]>([]);
+  const [pendingCrawlInvites, setPendingCrawlInvites] = useState<PubCrawlInvite[]>([]);
+  const [respondingCrawlInviteId, setRespondingCrawlInviteId] = useState<string | null>(null);
+  const [autoShowActiveRoute, setAutoShowActiveRoute] = useState<boolean>(false);
   const [beerModalInitialLocation, setBeerModalInitialLocation] = useState<string>('');
   const { appVersion, versionDate } = useAppVersion();
 
@@ -305,6 +315,30 @@ export default function App() {
     };
   }, [activeUser?.id, activeTab, triggerFriendAddedToast]);
 
+  // Controleer op inkomende kroegentocht-uitnodigingen van vrienden (zodat ontvanger direct een melding ziet)
+  useEffect(() => {
+    if (!activeUser?.id) {
+      setPendingCrawlInvites([]);
+      return;
+    }
+    let cancelled = false;
+
+    const loadInvites = async () => {
+      if (cancelled || document.visibilityState === 'hidden') return;
+      const list = await fetchPendingPubCrawlInvites();
+      if (!cancelled) {
+        setPendingCrawlInvites(list);
+      }
+    };
+
+    void loadInvites();
+    const intervalId = setInterval(loadInvites, 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(intervalId);
+    };
+  }, [activeUser?.id]);
+
   // Verwerk inkomende uitnodigingslink in de URL (?invite=... of ?friend=...)
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -464,6 +498,50 @@ export default function App() {
       if (!activeUser) return;
       setActivePubCrawl(next);
       saveActivePubCrawl(activeUser.id, next);
+      if (!next) {
+        setAutoShowActiveRoute(false);
+      }
+    },
+    [activeUser]
+  );
+
+  const handleRespondToCrawlInvite = useCallback(
+    async (inviteId: string, decision: 'accepted' | 'declined') => {
+      if (!activeUser) return;
+      setRespondingCrawlInviteId(inviteId);
+      try {
+        const res = await respondToPubCrawlInviteApi(inviteId, decision);
+        if (res.ok) {
+          setPendingCrawlInvites((prev) => prev.filter((inv) => inv.id !== inviteId));
+          if (decision === 'accepted' && res.pubCrawl) {
+            const acceptedCrawl: PubCrawl = {
+              ...res.pubCrawl,
+              userId: activeUser.id,
+            };
+            setSavedPubCrawls((prev) => {
+              const next = [acceptedCrawl, ...prev.filter((c) => c.id !== acceptedCrawl.id)];
+              savePubCrawlsForUser(activeUser.id, next);
+              return next;
+            });
+            setFriendNotice(
+              `🍻 Kroegentocht "${acceptedCrawl.title}" (${acceptedCrawl.city}) geaccepteerd en opgeslagen bij je kroegentochten!`
+            );
+            try {
+              confetti({
+                particleCount: 45,
+                spread: 60,
+                origin: { y: 0.2 },
+              });
+            } catch {}
+          } else {
+            setFriendNotice('Kroegentocht uitnodiging afgewezen.');
+          }
+        } else {
+          setFriendNotice(res.message);
+        }
+      } finally {
+        setRespondingCrawlInviteId(null);
+      }
     },
     [activeUser]
   );
@@ -1230,6 +1308,34 @@ export default function App() {
     setSelectedBeer(null);
   };
 
+  // AVG / GDPR Recht op vergetelheid: volledig account en alle gekoppelde gegevens definitief verwijderen
+  const handleDeleteAccount = async () => {
+    if (!activeUser) return;
+    const targetId = activeUser.id;
+    await deleteUserAccountCompletely(targetId);
+    try {
+      if (auth?.currentUser) {
+        await signOut(auth);
+      }
+    } catch {
+      // negeer Firebase signout fout
+    }
+    logoutUser();
+    setAuthenticatedUser(null);
+    setActiveUserState(null);
+    setCategories([]);
+    setBeers([]);
+    setTastings([]);
+    setGlasses([]);
+    setSavedPubCrawls([]);
+    setActivePubCrawl(null);
+    setFriendsList([]);
+    setPendingCrawlInvites([]);
+    setSelectedBeer(null);
+    setViewingFriend(null);
+    setShowLoginScreen(false);
+  };
+
   // Update User Settings
   const handleUpdateSettings = (nextSettings: UserSettings) => {
     if (!activeUser) return;
@@ -1277,31 +1383,57 @@ export default function App() {
 
     if (!showLoginScreen) {
       return (
-        <LandingPage
-          hasPendingInvite={hasInvite}
-          onOpenLogin={(mode = 'login') => {
-            setLoginInitialMode(mode);
-            setShowLoginScreen(true);
+        <>
+          <LandingPage
+            hasPendingInvite={hasInvite}
+            onOpenLegal={(tab) => setLegalModalTab(tab)}
+            onOpenLogin={(mode = 'login') => {
+              setLoginInitialMode(mode);
+              setShowLoginScreen(true);
+              if (typeof window !== 'undefined') {
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }
+            }}
+          />
+          <AgeGateModal
+            isOpen={!ageVerified}
+            onConfirmAdult={() => setAgeVerified(true)}
+            onOpenLegal={(tab) => setLegalModalTab(tab)}
+          />
+          <LegalPrivacyModal
+            isOpen={legalModalTab !== null}
+            initialTab={legalModalTab || 'privacy'}
+            onClose={() => setLegalModalTab(null)}
+          />
+        </>
+      );
+    }
+
+    return (
+      <>
+        <LoginScreen
+          onLogin={handleLogin}
+          recentUsers={getAllUsers()}
+          initialMode={loginInitialMode}
+          onOpenLegal={(tab) => setLegalModalTab(tab)}
+          onBackToLanding={() => {
+            setShowLoginScreen(false);
             if (typeof window !== 'undefined') {
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }
           }}
         />
-      );
-    }
-
-    return (
-      <LoginScreen
-        onLogin={handleLogin}
-        recentUsers={getAllUsers()}
-        initialMode={loginInitialMode}
-        onBackToLanding={() => {
-          setShowLoginScreen(false);
-          if (typeof window !== 'undefined') {
-            window.scrollTo({ top: 0, behavior: 'smooth' });
-          }
-        }}
-      />
+        <AgeGateModal
+          isOpen={!ageVerified}
+          onConfirmAdult={() => setAgeVerified(true)}
+          onOpenLegal={(tab) => setLegalModalTab(tab)}
+        />
+        <LegalPrivacyModal
+          isOpen={legalModalTab !== null}
+          initialTab={legalModalTab || 'privacy'}
+          onClose={() => setLegalModalTab(null)}
+        />
+      </>
     );
   }
 
@@ -1497,9 +1629,74 @@ export default function App() {
               (!d.actieEindDatum || d.actieEindDatum >= new Date().toISOString().split('T')[0])
           ).length
         }
+        pendingCrawlInviteCount={pendingCrawlInvites.length}
         settings={userSettings}
         readOnly={Boolean(viewingFriend)}
       />
+
+      {/* Globale melding voor inkomende kroegentocht-uitnodigingen van vrienden (Accepteren / Afwijzen) */}
+      {pendingCrawlInvites.length > 0 && !viewingFriend && (
+        <div className="bg-gradient-to-r from-amber-500/20 via-zinc-900 to-zinc-950 border-b border-amber-500/45 px-4 py-3 shadow-lg">
+          <div className="max-w-7xl mx-auto space-y-2.5">
+            {pendingCrawlInvites.map((invite) => {
+              const isBusy = respondingCrawlInviteId === invite.id;
+              return (
+                <div
+                  key={invite.id}
+                  className="bg-zinc-950/85 border border-amber-500/35 rounded-2xl px-4 py-3 flex flex-col md:flex-row md:items-center justify-between gap-3"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    {invite.senderAvatarUrl ? (
+                      <img
+                        src={invite.senderAvatarUrl}
+                        alt={invite.senderName}
+                        referrerPolicy="no-referrer"
+                        className="w-10 h-10 rounded-xl object-cover border border-amber-500/40 shrink-0"
+                      />
+                    ) : (
+                      <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/40 text-amber-300 font-extrabold text-sm flex items-center justify-center shrink-0">
+                        <Bell className="w-5 h-5" />
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <div className="text-xs font-extrabold text-amber-400">
+                        Kroegentocht uitnodiging van {invite.senderName}
+                      </div>
+                      <div className="text-sm font-bold text-white truncate">
+                        {invite.pubCrawl.title} · {invite.pubCrawl.city} ({invite.pubCrawl.stops.length} kroegen)
+                      </div>
+                      <div className="text-[11px] text-zinc-400 truncate">
+                        {invite.pubCrawl.stops.map((s) => s.pubName).join(' → ')}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void handleRespondToCrawlInvite(invite.id, 'accepted')}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-zinc-950 font-extrabold text-xs transition-colors cursor-pointer"
+                    >
+                      <Check className="w-3.5 h-3.5" />
+                      Accepteren
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      onClick={() => void handleRespondToCrawlInvite(invite.id, 'declined')}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-900 hover:bg-rose-500/20 disabled:opacity-60 text-zinc-300 hover:text-rose-200 border border-zinc-700 hover:border-rose-500/40 font-bold text-xs transition-colors cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      Afwijzen
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Actieve Kroegentocht Snelbalk (zichtbaar op alle schermen zodra een kroegentocht gestart is) */}
       {activePubCrawl && !viewingFriend && (
@@ -1541,7 +1738,10 @@ export default function App() {
               )}
               <button
                 type="button"
-                onClick={() => setActiveTab('extras')}
+                onClick={() => {
+                  setAutoShowActiveRoute(true);
+                  setActiveTab('extras');
+                }}
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-zinc-900/90 hover:bg-zinc-800 text-amber-300 border border-amber-500/30 text-xs font-bold transition-colors cursor-pointer"
               >
                 <MapPin className="w-3.5 h-3.5" />
@@ -1659,6 +1859,10 @@ export default function App() {
             activePubCrawl={activePubCrawl}
             friends={friendsList}
             tastings={tastings}
+            pendingCrawlInvites={pendingCrawlInvites}
+            onRespondToCrawlInvite={handleRespondToCrawlInvite}
+            respondingCrawlInviteId={respondingCrawlInviteId}
+            autoShowActiveRoute={autoShowActiveRoute}
             onSavePubCrawl={handleSavePubCrawl}
             onDeletePubCrawl={handleDeletePubCrawl}
             onStartPubCrawl={handleStartPubCrawl}
@@ -1683,6 +1887,8 @@ export default function App() {
             onDataImported={handleDataImported}
             onResetToSampleData={handleResetToSampleData}
             onClearAllData={handleClearAllData}
+            onDeleteAccount={isViewingAsOtherUser ? undefined : handleDeleteAccount}
+            onOpenLegalModal={(tab) => setLegalModalTab(tab)}
             onLogout={handleLogout}
             onUpdateBeerPhotoPosition={handleUpdateBeerPhotoPosition}
             onUpdateGlass={handleUpdateGlass}
@@ -1708,6 +1914,9 @@ export default function App() {
               CERVISIUM
             </span>
             <span>· PERSOONLIJK BIERLOGBOEK</span>
+            <span className="px-2 py-0.5 rounded-lg bg-zinc-900 border border-amber-500/30 text-amber-400 text-[10px] font-bold">
+              NIX18 · 18+
+            </span>
             <span
               translate="no"
               data-no-translate="true"
@@ -1718,15 +1927,39 @@ export default function App() {
               {versionDate ? ` (${versionDate})` : ''}
             </span>
           </div>
-          <div className="flex items-center gap-4 text-[11px] text-zinc-500">
-            <span>{activeUser.email}</span>
+          <div className="flex flex-wrap items-center justify-center gap-3 sm:gap-4 text-[11px] text-zinc-500">
             <button
+              type="button"
+              onClick={() => setLegalModalTab('privacy')}
+              className="hover:text-zinc-200 hover:underline cursor-pointer"
+            >
+              Privacy (AVG)
+            </button>
+            <button
+              type="button"
+              onClick={() => setLegalModalTab('cookies')}
+              className="hover:text-zinc-200 hover:underline cursor-pointer"
+            >
+              Cookies
+            </button>
+            <button
+              type="button"
+              onClick={() => setLegalModalTab('terms')}
+              className="hover:text-zinc-200 hover:underline cursor-pointer"
+            >
+              Voorwaarden
+            </button>
+            <span className="hidden md:inline text-zinc-700">|</span>
+            <span className="hidden md:inline">{activeUser.email}</span>
+            <button
+              type="button"
               onClick={() => setActiveTab('settings')}
               className="text-amber-500 hover:underline font-medium cursor-pointer"
             >
               Profiel &amp; Instellingen
             </button>
             <button
+              type="button"
               onClick={handleLogout}
               className="text-rose-400 hover:underline font-medium cursor-pointer"
             >
@@ -1844,6 +2077,18 @@ export default function App() {
         prefillDraft={prefillTastingDraft || undefined}
       />
 
+      <AgeGateModal
+        isOpen={!ageVerified}
+        onConfirmAdult={() => setAgeVerified(true)}
+        onOpenLegal={(tab) => setLegalModalTab(tab)}
+      />
+
+      <LegalPrivacyModal
+        isOpen={legalModalTab !== null}
+        initialTab={legalModalTab || 'privacy'}
+        onClose={() => setLegalModalTab(null)}
+        onOpenSettings={() => setActiveTab('settings')}
+      />
     </div>
   );
 }

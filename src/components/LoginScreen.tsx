@@ -36,11 +36,14 @@ import {
   ArrowLeft,
 } from 'lucide-react';
 
+import { LegalTab } from './LegalPrivacyModal';
+
 interface LoginScreenProps {
   onLogin: (user: UserAccount) => void;
   recentUsers: UserAccount[];
   initialMode?: 'login' | 'register';
   onBackToLanding?: () => void;
+  onOpenLegal?: (tab: LegalTab) => void;
 }
 
 const MAX_LOGIN_ATTEMPTS = 5;
@@ -91,6 +94,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   onLogin,
   initialMode = 'login',
   onBackToLanding,
+  onOpenLegal,
 }) => {
   const { appVersion, versionDate } = useAppVersion();
   const [authMode, setAuthMode] = useState<'login' | 'register'>(initialMode);
@@ -975,12 +979,41 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           </div>
 
           {/* Privacy & data scoping guarantee */}
-          <div className="pt-3 border-t border-zinc-800 text-xs text-zinc-400 leading-relaxed">
-            <span className="font-mono text-[11px] uppercase text-amber-500 block mb-0.5">
-              100% Eigen Logboek
-            </span>
-            Al jouw bieren, rapportcijfers, kroegentochten en foto&apos;s staan privé op jouw naam en
-            zijn alleen zichtbaar voor vrienden die jij zelf koppelt.
+          <div className="pt-3 border-t border-zinc-800 text-xs text-zinc-400 leading-relaxed space-y-2">
+            <div>
+              <span className="font-mono text-[11px] uppercase text-amber-500 block mb-0.5">
+                100% Eigen Logboek · NIX18 (18+)
+              </span>
+              Al jouw bieren, rapportcijfers, kroegentochten en foto&apos;s staan privé op jouw naam en
+              zijn alleen zichtbaar voor vrienden die jij zelf koppelt.
+            </div>
+            {onOpenLegal && (
+              <div className="flex flex-wrap items-center gap-2.5 text-[11px] pt-1">
+                <button
+                  type="button"
+                  onClick={() => onOpenLegal('privacy')}
+                  className="text-amber-400 hover:underline font-semibold cursor-pointer"
+                >
+                  Privacyverklaring (AVG)
+                </button>
+                <span className="text-zinc-600">·</span>
+                <button
+                  type="button"
+                  onClick={() => onOpenLegal('cookies')}
+                  className="text-amber-400 hover:underline font-semibold cursor-pointer"
+                >
+                  Cookies
+                </button>
+                <span className="text-zinc-600">·</span>
+                <button
+                  type="button"
+                  onClick={() => onOpenLegal('terms')}
+                  className="text-amber-400 hover:underline font-semibold cursor-pointer"
+                >
+                  NIX18 &amp; Voorwaarden
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -990,7 +1023,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           data-no-translate="true"
           className="notranslate flex items-center justify-between pt-2 text-[11px] font-mono text-zinc-500 border-t border-zinc-800/80"
         >
-          <span>CERVISIUM BROUWERSDAGBOEK</span>
+          <span>CERVISIUM BROUWERSDAGBOEK · NIX18</span>
           <span className="tabular-nums">
             v{appVersion}
             {versionDate ? ` · ${versionDate}` : ''}

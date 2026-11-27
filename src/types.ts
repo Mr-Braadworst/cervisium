@@ -174,7 +174,77 @@ export interface ActivePubCrawlState {
   startedAt: string;
 }
 
+export interface PubCrawlInvite {
+  id: string;
+  senderId: string;
+  senderName: string;
+  senderAvatarUrl?: string;
+  recipientId: string;
+  pubCrawl: PubCrawl;
+  status: 'pending' | 'accepted' | 'declined';
+  createdAt: string;
+  respondedAt?: string;
+}
+
+export interface PubCrawlRouteStep {
+  instruction: string;
+  streetName: string;
+  distanceMeters: number;
+  durationSeconds: number;
+  maneuverType: string;
+  modifier?: string;
+  location?: [number, number]; // [lat, lng]
+}
+
+export interface PubCrawlRouteLeg {
+  index: number;
+  fromName: string;
+  toName: string;
+  distanceMeters: number;
+  durationSeconds: number;
+  geometry: Array<[number, number]>; // [lat, lng][]
+  steps: PubCrawlRouteStep[];
+}
+
+export interface PubCrawlRouteData {
+  stops: PubCrawlStop[];
+  geometry: Array<[number, number]>; // [lat, lng][]
+  totalDistanceMeters: number;
+  totalDurationSeconds: number;
+  legs: PubCrawlRouteLeg[];
+  startsFromUserLocation: boolean;
+  source: 'osrm' | 'fallback';
+}
+
+export interface StreetViewPhoto {
+  id: string;
+  source: 'Panoramax' | 'KartaView' | 'Wikimedia Commons';
+  imageUrl: string;
+  thumbUrl: string;
+  lat: number;
+  lng: number;
+  distanceMeters: number;
+  heading?: number;
+  is360: boolean;
+  capturedAt?: string;
+  author?: string;
+  title?: string;
+  viewerUrl: string;
+}
+
+export interface StreetViewResponse {
+  lat: number;
+  lng: number;
+  pubName: string;
+  city: string;
+  photos: StreetViewPhoto[];
+  openStreetMapUrl: string;
+  panoramaxUrl: string;
+  kartaviewUrl: string;
+}
+
 export type SortField = 'rating' | 'name' | 'abv' | 'date';
 export type SortDirection = 'asc' | 'desc';
 export type ViewMode = 'grid' | 'list';
+
 

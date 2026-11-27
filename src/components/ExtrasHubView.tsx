@@ -7,6 +7,7 @@ import {
   ActivePubCrawlState,
   FriendUser,
   PubCrawl,
+  PubCrawlInvite,
   PubGlassDeal,
   Tasting,
   UserAccount,
@@ -25,6 +26,10 @@ interface ExtrasHubViewProps {
   activePubCrawl: ActivePubCrawlState | null;
   friends: FriendUser[];
   tastings: Tasting[];
+  pendingCrawlInvites?: PubCrawlInvite[];
+  onRespondToCrawlInvite?: (inviteId: string, decision: 'accepted' | 'declined') => Promise<void>;
+  respondingCrawlInviteId?: string | null;
+  autoShowActiveRoute?: boolean;
   onSavePubCrawl: (crawl: PubCrawl) => void;
   onDeletePubCrawl: (crawlId: string) => void;
   onStartPubCrawl: (crawl: PubCrawl) => void;
@@ -44,6 +49,10 @@ export const ExtrasHubView: React.FC<ExtrasHubViewProps> = ({
   activePubCrawl,
   friends,
   tastings,
+  pendingCrawlInvites = [],
+  onRespondToCrawlInvite,
+  respondingCrawlInviteId = null,
+  autoShowActiveRoute = false,
   onSavePubCrawl,
   onDeletePubCrawl,
   onStartPubCrawl,
@@ -67,6 +76,12 @@ export const ExtrasHubView: React.FC<ExtrasHubViewProps> = ({
       setActiveSubTab('pubcrawl');
     }
   }, [initialTool]);
+
+  useEffect(() => {
+    if (autoShowActiveRoute) {
+      setActiveSubTab('pubcrawl');
+    }
+  }, [autoShowActiveRoute]);
 
   return (
     <div className="space-y-6">
@@ -115,12 +130,18 @@ export const ExtrasHubView: React.FC<ExtrasHubViewProps> = ({
                     <h3 className="text-sm sm:text-base font-bold text-white">
                       Kroegentocht Planner
                     </h3>
+                    {pendingCrawlInvites.length > 0 && (
+                      <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-500 text-stone-950">
+                        {pendingCrawlInvites.length} nieuw
+                      </span>
+                    )}
                     {activePubCrawl ? (
                       <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-500 text-stone-950 flex items-center gap-1">
                         <Play className="w-2.5 h-2.5 fill-current" /> Actief
                       </span>
                     ) : (
-                      activeSubTab === 'pubcrawl' && (
+                      activeSubTab === 'pubcrawl' &&
+                      pendingCrawlInvites.length === 0 && (
                         <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-500 text-stone-950">
                           Geopend
                         </span>
@@ -244,6 +265,10 @@ export const ExtrasHubView: React.FC<ExtrasHubViewProps> = ({
             friends={friends}
             pubDeals={deals}
             tastings={tastings}
+            pendingInvites={pendingCrawlInvites}
+            onRespondToInvite={onRespondToCrawlInvite}
+            respondingInviteId={respondingCrawlInviteId}
+            autoShowActiveRoute={autoShowActiveRoute}
             onSavePubCrawl={onSavePubCrawl}
             onDeletePubCrawl={onDeletePubCrawl}
             onStartPubCrawl={onStartPubCrawl}
@@ -256,7 +281,6 @@ export const ExtrasHubView: React.FC<ExtrasHubViewProps> = ({
             onAddDeal={onAddDeal}
             onUpdateDeals={onUpdateDeals}
             onDeleteDeal={onDeleteDeal}
-            showDealScanner={settings?.showDealScanner ?? true}
           />
         ) : (
           <BeerCounterView

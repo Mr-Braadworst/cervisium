@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useAppVersion } from '../version';
 import { PWAInstallButton } from './PWAInstallButton';
+import { LegalTab } from './LegalPrivacyModal';
 import heroCraftBeerImg from '../assets/images/hero_craft_beer_tasting_1794225257636.jpg';
 import featureGlasswareImg from '../assets/images/feature_glassware_collection_1794225258349.jpg';
 import featureFriendsImg from '../assets/images/feature_friends_tasting_1794225260196.jpg';
@@ -27,6 +28,7 @@ interface LandingPageProps {
   hasPendingInvite?: boolean;
   onOpenLogin: (mode?: 'login' | 'register') => void;
   onOpenRegister?: () => void;
+  onOpenLegal?: (tab: LegalTab) => void;
 }
 
 type WorkbenchTab = 'logboek' | 'kroegentocht' | 'glazenkast' | 'stamtafel';
@@ -209,6 +211,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   hasPendingInvite,
   onOpenLogin,
   onOpenRegister,
+  onOpenLegal,
 }) => {
   const { appVersion, versionDate } = useAppVersion();
 
@@ -1285,15 +1288,49 @@ export const LandingPage: React.FC<LandingPageProps> = ({
           FOOTER (No decorative pulsing dots, clean colophon)
          =================================================================== */}
       <footer className="border-t border-zinc-800 bg-zinc-950 py-8 text-xs text-zinc-500 font-mono">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4">
-          <div>
-            <span translate="no" data-no-translate="true" className="notranslate text-zinc-300 font-bold">
-              CERVISIUM
-            </span>{' '}
-            · PERSOONLIJK BIERLOGBOEK &amp; KROEGENTOCHT PLANNER
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col gap-4">
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
+            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+              <span translate="no" data-no-translate="true" className="notranslate text-zinc-300 font-bold">
+                CERVISIUM
+              </span>
+              <span>· PERSOONLIJK BIERLOGBOEK &amp; KROEGENTOCHT PLANNER</span>
+              <span className="px-2 py-0.5 rounded-lg bg-zinc-900 border border-amber-500/30 text-amber-400 text-[10px] font-bold">
+                NIX18 · GEEN 18, GEEN ALCOHOL
+              </span>
+            </div>
+            <div className="tabular-nums">
+              UITGAVE v{appVersion}{versionDate ? ` · ${versionDate}` : ''}
+            </div>
           </div>
-          <div className="tabular-nums">
-            UITGAVE v{appVersion}{versionDate ? ` · ${versionDate}` : ''} · ALLE RECHTEN VOORBEHOUDEN
+
+          <div className="pt-3 border-t border-zinc-900 flex flex-col sm:flex-row items-center justify-between gap-3 text-[11px]">
+            <span>Geniet, maar drink met mate (18+). Alleen functionele cookies, geen tracking of scraping.</span>
+            {onOpenLegal && (
+              <div className="flex items-center gap-4">
+                <button
+                  type="button"
+                  onClick={() => onOpenLegal('privacy')}
+                  className="text-zinc-400 hover:text-amber-400 hover:underline cursor-pointer"
+                >
+                  Privacyverklaring (AVG)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenLegal('cookies')}
+                  className="text-zinc-400 hover:text-amber-400 hover:underline cursor-pointer"
+                >
+                  Cookies
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenLegal('terms')}
+                  className="text-zinc-400 hover:text-amber-400 hover:underline cursor-pointer"
+                >
+                  NIX18 &amp; Voorwaarden
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </footer>

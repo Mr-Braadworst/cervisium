@@ -38,6 +38,7 @@ interface NavbarProps {
   beerCount: number;
   glassCount?: number;
   activeDealCount?: number;
+  pendingCrawlInviteCount?: number;
   settings?: UserSettings;
   readOnly?: boolean;
 }
@@ -51,6 +52,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   beerCount,
   glassCount = 0,
   activeDealCount = 0,
+  pendingCrawlInviteCount = 0,
   settings,
   readOnly = false,
 }) => {
@@ -194,17 +196,31 @@ export const Navbar: React.FC<NavbarProps> = ({
               >
                 <Sparkles className="w-3.5 h-3.5" />
                 Extra&apos;s &amp; Route
-                {showExtrasDealBadge && activeDealCount > 0 && (
+                {pendingCrawlInviteCount > 0 ? (
                   <span
-                    className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold tabular-nums ${
+                    className={`text-[10px] px-1.5 py-0.2 rounded-full font-extrabold tabular-nums ${
                       activeTab === 'extras' || activeTab === 'deals' || activeTab === 'counter'
-                        ? 'bg-zinc-950/20 text-zinc-950'
-                        : 'text-emerald-400'
+                        ? 'bg-zinc-950/25 text-zinc-950'
+                        : 'bg-amber-500 text-zinc-950'
                     }`}
-                    title={`${activeDealCount} actieve acties`}
+                    title={`${pendingCrawlInviteCount} nieuwe kroegentocht uitnodiging(en)`}
                   >
-                    {activeDealCount}
+                    {pendingCrawlInviteCount}
                   </span>
+                ) : (
+                  showExtrasDealBadge &&
+                  activeDealCount > 0 && (
+                    <span
+                      className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold tabular-nums ${
+                        activeTab === 'extras' || activeTab === 'deals' || activeTab === 'counter'
+                          ? 'bg-zinc-950/20 text-zinc-950'
+                          : 'text-emerald-400'
+                      }`}
+                      title={`${activeDealCount} actieve acties`}
+                    >
+                      {activeDealCount}
+                    </span>
+                  )
                 )}
               </button>
             )}
@@ -390,11 +406,18 @@ export const Navbar: React.FC<NavbarProps> = ({
           >
             <div className="relative">
               <Sparkles className="w-4 h-4" />
-              {showExtrasDealBadge && activeDealCount > 0 && (
-                <span className="absolute -top-1 -right-1.5 w-2 h-2 rounded-full bg-emerald-400" />
+              {pendingCrawlInviteCount > 0 ? (
+                <span className="absolute -top-1.5 -right-2 min-w-[14px] h-[14px] px-0.5 rounded-full bg-amber-500 text-zinc-950 text-[9px] font-black flex items-center justify-center">
+                  {pendingCrawlInviteCount}
+                </span>
+              ) : (
+                showExtrasDealBadge &&
+                activeDealCount > 0 && (
+                  <span className="absolute -top-1 -right-1.5 w-2 h-2 rounded-full bg-emerald-400" />
+                )
               )}
             </div>
-            Extra's
+            Extra&apos;s
           </button>
         )}
 

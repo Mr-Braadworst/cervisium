@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef, useEffect } from 'react';
+import React, { useState, useMemo } from 'react';
 import { DealCategory, PubGlassDeal } from '../types';
 import { sanitizeExternalUrl } from '../utils/security';
 import {
@@ -9,7 +9,6 @@ import {
   inferDealCategory,
   calculateDistanceKm,
   resetToInitialPubDeals,
-  getScannerCandidatesForScope,
 } from '../services/glassDealsService';
 import {
   MapPin,
@@ -23,9 +22,6 @@ import {
   Trash2,
   Building2,
   X,
-  Radar,
-  Sparkles,
-  Zap,
 } from 'lucide-react';
 import { ConfirmModal } from './ConfirmModal';
 
@@ -34,7 +30,6 @@ interface GlassDealsFinderViewProps {
   onAddDeal?: (deal: PubGlassDeal) => void;
   onUpdateDeals: (deals: PubGlassDeal[]) => void;
   onDeleteDeal: (dealId: string) => void;
-  showDealScanner?: boolean;
 }
 
 function formatDateNL(isoDate: string): string {
@@ -51,7 +46,6 @@ export const GlassDealsFinderView: React.FC<GlassDealsFinderViewProps> = ({
   deals,
   onUpdateDeals,
   onDeleteDeal,
-  showDealScanner = true,
 }) => {
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
@@ -59,31 +53,8 @@ export const GlassDealsFinderView: React.FC<GlassDealsFinderViewProps> = ({
   const [selectedProvince, setSelectedProvince] = useState<string>('all');
   const [selectedCity, setSelectedCity] = useState<string>('all');
   const [onlyActiveDeals, setOnlyActiveDeals] = useState<boolean>(true);
-  const [onlyNewlyScanned, setOnlyNewlyScanned] = useState<boolean>(false);
 
-  // Deal Scanner state
-  const [isScanning, setIsScanning] = useState(false);
-  const [scanProgressPct, setScanProgressPct] = useState(0);
-  const [scanProgressText, setScanProgressText] = useState('');
-  const [newlyScannedIds, setNewlyScannedIds] = useState<Set<string>>(new Set());
-  const [lastScanResult, setLastScanResult] = useState<{
-    scopeLabel: string;
-    totalChecked: number;
-    addedCount: number;
-    deals: PubGlassDeal[];
-  } | null>(null);
-
-  const scanTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (scanTimerRef.current) {
-        window.clearInterval(scanTimerRef.current);
-      }
-    };
-  }, []);
-
-  // Geolocation state
+  // Geolocation state (uitsluitend opt-in na expliciete klik)
   const [userLocation, setUserLocation] = useState<{ lat: number; lng: number; label: string } | null>(null);
   const [maxDistanceKm, setMaxDistanceKm] = useState<number>(0); // 0 = geen limiet
   const [geoLoading, setGeoLoading] = useState(false);
@@ -94,113 +65,6 @@ export const GlassDealsFinderView: React.FC<GlassDealsFinderViewProps> = ({
   const [dealToDelete, setDealToDelete] = useState<PubGlassDeal | null>(null);
 
   const todayIso = new Date().toISOString().split('T')[0];
-
-  // Huidige zoek-scope label voor de scanner
-  const currentScopeLabel = useMemo(() => {
-    const parts: string[] = [];
-    if (selectedCity !== 'all') {
-      parts.push(selectedCity);
-    } else if (selectedProvince !== 'all') {
-      parts.push(selectedProvince);
-    } else {
-      parts.push('Heel Nederland');
-    }
-    if (selectedCategory !== 'all') {
-      parts.push(getDealCategoryMeta(selectedCategory).label);
-    }
-    return parts.join(' • ');
-  }, [selectedProvince, selectedCity, selectedCategory]);
-
-  // 1-Klik Doorlopende Deal Scanner: scant strikt binnen de gekozen provincie/stad/categorie en gaat door totdat alles is gehad
-  const handleRunDealScanner = () => {
-    if (isScanning) return;
-    setIsScanning(true);
-    setScanProgressPct(5);
-    setStatusBanner(null);
-    setLastScanResult(null);
-
-    const scopeProvince = selectedProvince;
-    const scopeCity = selectedCity;
-    const scopeCategory = selectedCategory;
-    const scopeLabel = currentScopeLabel;
-
-    const { newCandidates, totalCheckedInScope } = getScannerCandidatesForScope(deals, {
-      province: scopeProvince,
-      city: scopeCity,
-      category: scopeCategory,
-    });
-
-    // Als er geen nieuwe deals meer zijn in deze specifieke provincie/selectie, loop kort alle bronnen in de selectie na tot 100%
-    if (newCandidates.length === 0) {
-      setScanProgressText(`Bronnen in ${scopeLabel} controleren...`);
-      setTimeout(() => {
-        setScanProgressPct(60);
-        setScanProgressText(`Actiepagina’s van kroegen in ${scopeLabel} verifiëren...`);
-      }, 250);
-      setTimeout(() => {
-        setScanProgressPct(100);
-        setIsScanning(false);
-        setScanProgressText('');
-        setLastScanResult({
-          scopeLabel,
-          totalChecked: totalCheckedInScope,
-          addedCount: 0,
-          deals: [],
-        });
-      }, 600);
-      return;
-    }
-
-    // Ga automatisch door alle kandidaten in de gekozen selectie heen totdat álles is gehad
-    let index = 0;
-    let accumulatedDeals = [...deals];
-    const discoveredSoFar: PubGlassDeal[] = [];
-    const updatedScannedIds = new Set(newlyScannedIds);
-
-    const intervalMs = Math.max(110, Math.min(240, Math.floor(2200 / newCandidates.length)));
-
-    setScanProgressText(
-      `Bezig met scannen in ${scopeLabel}: ${newCandidates[0].pubName} (${newCandidates[0].city})...`
-    );
-
-    scanTimerRef.current = window.setInterval(() => {
-      if (index < newCandidates.length) {
-        const foundDeal = newCandidates[index];
-        discoveredSoFar.push(foundDeal);
-        updatedScannedIds.add(foundDeal.id);
-        accumulatedDeals = [foundDeal, ...accumulatedDeals];
-
-        index += 1;
-        const pct = Math.min(99, Math.round((index / newCandidates.length) * 100));
-        setScanProgressPct(pct);
-        setNewlyScannedIds(new Set(updatedScannedIds));
-        onUpdateDeals(accumulatedDeals);
-
-        if (index < newCandidates.length) {
-          const nextDeal = newCandidates[index];
-          setScanProgressText(
-            `Scannen in ${scopeLabel}: ${nextDeal.pubName} (${nextDeal.city}) — ${discoveredSoFar.length} gevonden...`
-          );
-        } else {
-          setScanProgressText(`Scan afronden voor ${scopeLabel}...`);
-        }
-      } else {
-        if (scanTimerRef.current) {
-          window.clearInterval(scanTimerRef.current);
-          scanTimerRef.current = null;
-        }
-        setScanProgressPct(100);
-        setIsScanning(false);
-        setScanProgressText('');
-        setLastScanResult({
-          scopeLabel,
-          totalChecked: totalCheckedInScope,
-          addedCount: discoveredSoFar.length,
-          deals: discoveredSoFar,
-        });
-      }
-    }, intervalMs);
-  };
 
   const handleGetGeolocation = () => {
     if (!navigator.geolocation) {
@@ -258,16 +122,8 @@ export const GlassDealsFinderView: React.FC<GlassDealsFinderViewProps> = ({
   };
 
   const handleResetDefaultDeals = () => {
-    if (scanTimerRef.current) {
-      window.clearInterval(scanTimerRef.current);
-      scanTimerRef.current = null;
-    }
-    setIsScanning(false);
     const restored = resetToInitialPubDeals();
     onUpdateDeals(restored);
-    setNewlyScannedIds(new Set());
-    setOnlyNewlyScanned(false);
-    setLastScanResult(null);
     setSelectedCategory('all');
     setSelectedProvince('all');
     setSelectedCity('all');
@@ -316,7 +172,6 @@ export const GlassDealsFinderView: React.FC<GlassDealsFinderViewProps> = ({
     });
     enrichedDeals.forEach((deal) => {
       if (onlyActiveDeals && !deal.hasActiveDeal) return;
-      if (onlyNewlyScanned && !newlyScannedIds.has(deal.id)) return;
       if (selectedProvince !== 'all' && deal.province !== selectedProvince) return;
       if (selectedCity !== 'all' && deal.city.toLowerCase() !== selectedCity.toLowerCase()) return;
       counts.all += 1;
@@ -324,7 +179,7 @@ export const GlassDealsFinderView: React.FC<GlassDealsFinderViewProps> = ({
       counts[cat] = (counts[cat] || 0) + 1;
     });
     return counts;
-  }, [enrichedDeals, onlyActiveDeals, onlyNewlyScanned, newlyScannedIds, selectedProvince, selectedCity]);
+  }, [enrichedDeals, onlyActiveDeals, selectedProvince, selectedCity]);
 
   // Aantallen per provincie (rekening houdend met actief-filter & categorie)
   const provinceCounts = useMemo(() => {
@@ -334,20 +189,18 @@ export const GlassDealsFinderView: React.FC<GlassDealsFinderViewProps> = ({
     });
     enrichedDeals.forEach((deal) => {
       if (onlyActiveDeals && !deal.hasActiveDeal) return;
-      if (onlyNewlyScanned && !newlyScannedIds.has(deal.id)) return;
       if (selectedCategory !== 'all' && deal.dealCategory !== selectedCategory) return;
       counts.all += 1;
       counts[deal.province] = (counts[deal.province] || 0) + 1;
     });
     return counts;
-  }, [enrichedDeals, onlyActiveDeals, onlyNewlyScanned, newlyScannedIds, selectedCategory]);
+  }, [enrichedDeals, onlyActiveDeals, selectedCategory]);
 
   // Gefilterde en gesorteerde kroegen
   const processedDeals = useMemo(() => {
     return enrichedDeals
       .filter((deal) => {
         if (onlyActiveDeals && !deal.hasActiveDeal) return false;
-        if (onlyNewlyScanned && !newlyScannedIds.has(deal.id)) return false;
         if (selectedCategory !== 'all' && deal.dealCategory !== selectedCategory) return false;
         if (selectedProvince !== 'all' && deal.province !== selectedProvince) return false;
         if (selectedCity !== 'all' && deal.city.toLowerCase() !== selectedCity.toLowerCase()) return false;
@@ -370,11 +223,6 @@ export const GlassDealsFinderView: React.FC<GlassDealsFinderViewProps> = ({
         return true;
       })
       .sort((a, b) => {
-        const aNew = newlyScannedIds.has(a.id) ? 1 : 0;
-        const bNew = newlyScannedIds.has(b.id) ? 1 : 0;
-        if (!userLocation && aNew !== bNew) {
-          return bNew - aNew;
-        }
         if (a.distanceKm !== null && b.distanceKm !== null) {
           return a.distanceKm - b.distanceKm;
         }
@@ -386,8 +234,6 @@ export const GlassDealsFinderView: React.FC<GlassDealsFinderViewProps> = ({
   }, [
     enrichedDeals,
     onlyActiveDeals,
-    onlyNewlyScanned,
-    newlyScannedIds,
     selectedCategory,
     selectedProvince,
     selectedCity,
@@ -411,8 +257,8 @@ export const GlassDealsFinderView: React.FC<GlassDealsFinderViewProps> = ({
               Speciaalbier &amp; Kroeg Acties in Nederland
             </h1>
             <p className="text-xs sm:text-sm text-zinc-400 mt-1 max-w-2xl leading-relaxed">
-              Ontdek waar je in Nederland profiteert van gratis speciaalbierglazen, voordelige bierproeverijen,
-              2+1 kortingsacties, borrelarrangementen en tap takeovers — of gebruik de <strong>Deal Scanner</strong> om direct nieuwe acties te zoeken.
+              Handmatig samengesteld overzicht van Nederlandse brouwerijen, proeflokalen en biercafés
+              met proeverijen, glasacties en arrangementen — met directe links naar de officiële website van de aanbieder (18+ · NIX18).
             </p>
           </div>
 
@@ -424,130 +270,6 @@ export const GlassDealsFinderView: React.FC<GlassDealsFinderViewProps> = ({
           </div>
         </div>
       </div>
-
-      {/* DOORLOPENDE DEAL SCANNER BALK */}
-      {showDealScanner && (
-        <div className="bg-gradient-to-r from-emerald-950/60 via-zinc-900 to-zinc-900 border border-emerald-500/40 rounded-2xl p-5 shadow-lg relative overflow-hidden">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div className="flex items-start sm:items-center gap-3.5">
-              <div
-                className={`w-12 h-12 rounded-2xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center text-emerald-400 shrink-0 ${
-                  isScanning ? 'animate-pulse' : ''
-                }`}
-              >
-                <Radar className={`w-6 h-6 ${isScanning ? 'animate-spin' : ''}`} />
-              </div>
-              <div>
-                <div className="flex items-center gap-2 flex-wrap">
-                  <h2 className="text-base sm:text-lg font-extrabold text-zinc-100">
-                    Deal Scanner
-                  </h2>
-                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/35">
-                    Zoekgebied: {currentScopeLabel}
-                  </span>
-                </div>
-                <p className="text-xs text-zinc-400 mt-0.5">
-                  {isScanning ? (
-                    <span className="text-emerald-300 font-semibold">{scanProgressText}</span>
-                  ) : selectedProvince !== 'all' ? (
-                    <>
-                      Scant alle bekende brouwerijen, proeflokalen en biercafés in{' '}
-                      <strong className="text-zinc-200">{selectedProvince}</strong>
-                      {selectedCity !== 'all' ? ` (${selectedCity})` : ''} totdat alle bronnen zijn gecontroleerd.
-                    </>
-                  ) : (
-                    <>
-                      Scant alle bekende brouwerijen, proeflokalen en biercafés in{' '}
-                      <strong className="text-zinc-200">heel Nederland</strong> (of kies eerst een provincie hieronder) totdat alles is gecontroleerd.
-                    </>
-                  )}
-                </p>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-              <button
-                type="button"
-                disabled={isScanning}
-                onClick={handleRunDealScanner}
-                className="flex-1 sm:flex-initial flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-zinc-950 font-black text-xs sm:text-sm shadow-lg shadow-emerald-500/25 transition-all hover:scale-[1.02] active:scale-95 cursor-pointer"
-              >
-                <Zap className={`w-4 h-4 fill-zinc-950 ${isScanning ? 'animate-bounce' : ''}`} />
-                {isScanning
-                  ? `Bezig met scannen (${scanProgressPct}%)...`
-                  : selectedProvince !== 'all'
-                  ? `Scan op Nieuwe Deals in ${selectedProvince}`
-                  : 'Scan op Nieuwe Deals'}
-              </button>
-            </div>
-          </div>
-
-          {/* Voortgangsbalk tijdens het scannen */}
-          {isScanning && (
-            <div className="mt-4">
-              <div className="w-full h-2 bg-zinc-950 rounded-full overflow-hidden border border-emerald-500/30">
-                <div
-                  className="h-full bg-emerald-400 transition-all duration-150 rounded-full"
-                  style={{ width: `${scanProgressPct}%` }}
-                />
-              </div>
-            </div>
-          )}
-
-          {/* Scan Resultaten Melding */}
-          {lastScanResult && !isScanning && (
-            <div className="mt-4 pt-3.5 border-t border-emerald-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-              <div className="flex items-center gap-2 text-emerald-300 font-semibold flex-wrap">
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-                {lastScanResult.addedCount > 0 ? (
-                  <span>
-                    <strong>
-                      Scan voltooid voor {lastScanResult.scopeLabel}: {lastScanResult.addedCount} nieuwe{' '}
-                      {lastScanResult.addedCount === 1 ? 'deal' : 'deals'} gevonden!
-                    </strong>{' '}
-                    <span className="text-zinc-300">
-                      (Alle {lastScanResult.totalChecked} bronnen in dit gebied zijn gecontroleerd)
-                    </span>
-                  </span>
-                ) : (
-                  <span>
-                    <strong>Scan voltooid voor {lastScanResult.scopeLabel}:</strong>{' '}
-                    <span className="text-zinc-300">
-                      Alle {lastScanResult.totalChecked} bekende kroegen en brouwerijen in deze selectie zijn gecontroleerd — alle beschikbare deals staan al in je overzicht!
-                    </span>
-                  </span>
-                )}
-              </div>
-
-              <div className="flex items-center gap-2 shrink-0">
-                {newlyScannedIds.size > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setOnlyNewlyScanned(!onlyNewlyScanned)}
-                    className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border transition-all ${
-                      onlyNewlyScanned
-                        ? 'bg-emerald-500 text-zinc-950 border-emerald-400'
-                        : 'bg-zinc-900 hover:bg-zinc-800 text-emerald-300 border-emerald-500/40'
-                    }`}
-                  >
-                    {onlyNewlyScanned
-                      ? 'Toon alle deals in selectie'
-                      : 'Alleen nieuw gescande tonen'}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setLastScanResult(null)}
-                  className="p-1 text-zinc-400 hover:text-zinc-200"
-                  title="Melding sluiten"
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-      )}
 
       {/* LANDELIJKE ACTIE FINDER */}
       <div className="space-y-5">
@@ -764,28 +486,12 @@ export const GlassDealsFinderView: React.FC<GlassDealsFinderViewProps> = ({
                   {onlyActiveDeals ? 'AAN' : 'UIT'}
                 </span>
               </button>
-
-              {newlyScannedIds.size > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setOnlyNewlyScanned(!onlyNewlyScanned)}
-                  className={`flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs font-bold border transition-all ${
-                    onlyNewlyScanned
-                      ? 'bg-amber-500 text-zinc-950 border-amber-400'
-                      : 'bg-zinc-950 text-amber-300 border-amber-500/30 hover:border-amber-400'
-                  }`}
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  Nieuw gescand
-                </button>
-              )}
             </div>
 
             <div className="flex items-center gap-2 flex-wrap">
               {(selectedCategory !== 'all' ||
                 selectedProvince !== 'all' ||
                 selectedCity !== 'all' ||
-                onlyNewlyScanned ||
                 searchQuery) && (
                 <button
                   type="button"
@@ -793,7 +499,6 @@ export const GlassDealsFinderView: React.FC<GlassDealsFinderViewProps> = ({
                     setSelectedCategory('all');
                     setSelectedProvince('all');
                     setSelectedCity('all');
-                    setOnlyNewlyScanned(false);
                     setSearchQuery('');
                   }}
                   className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-950 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-semibold text-amber-400 transition-colors"
@@ -865,38 +570,38 @@ export const GlassDealsFinderView: React.FC<GlassDealsFinderViewProps> = ({
         {/* Kroegen & Acties Grid */}
         {processedDeals.length === 0 ? (
           <div className="bg-zinc-900/60 border border-zinc-800 rounded-2xl p-12 text-center space-y-3">
-            <Radar className="w-10 h-10 text-emerald-400 mx-auto opacity-85" />
+            <Gift className="w-10 h-10 text-amber-400 mx-auto opacity-85" />
             <h3 className="text-base font-bold text-zinc-200">
               Geen acties gevonden met deze filterinstellingen
             </h3>
             <p className="text-xs text-zinc-400 max-w-md mx-auto">
-              Klik op <strong>Scan op Nieuwe Deals</strong> om in {currentScopeLabel} naar kroeg-acties te zoeken, of pas je filters aan.
+              Pas je provincie-, stad- of categoriefilters aan om andere acties uit het samengestelde overzicht te bekijken.
             </p>
             <div className="flex items-center justify-center gap-3 pt-2 flex-wrap">
-              <button
-                onClick={handleRunDealScanner}
-                disabled={isScanning}
-                className="px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-xs font-extrabold text-zinc-950 flex items-center gap-1.5 shadow-lg shadow-emerald-500/20"
-              >
-                <Zap className="w-3.5 h-3.5 fill-zinc-950" />
-                {selectedProvince !== 'all'
-                  ? `Scan op Nieuwe Deals in ${selectedProvince}`
-                  : 'Scan op Nieuwe Deals'}
-              </button>
+              {(selectedCategory !== 'all' ||
+                selectedProvince !== 'all' ||
+                selectedCity !== 'all' ||
+                searchQuery) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedCategory('all');
+                    setSelectedProvince('all');
+                    setSelectedCity('all');
+                    setSearchQuery('');
+                  }}
+                  className="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-xs font-extrabold text-zinc-950"
+                >
+                  Alle filters wissen
+                </button>
+              )}
               {onlyActiveDeals && (
                 <button
+                  type="button"
                   onClick={() => setOnlyActiveDeals(false)}
                   className="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold text-zinc-200"
                 >
                   Toon ook verlopen/inactieve acties
-                </button>
-              )}
-              {selectedCategory !== 'all' && (
-                <button
-                  onClick={() => setSelectedCategory('all')}
-                  className="px-4 py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold text-zinc-200"
-                >
-                  Toon alle soorten acties
                 </button>
               )}
             </div>
@@ -905,14 +610,11 @@ export const GlassDealsFinderView: React.FC<GlassDealsFinderViewProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-5">
             {processedDeals.map((deal) => {
               const catMeta = getDealCategoryMeta(deal.dealCategory);
-              const isNewlyScanned = newlyScannedIds.has(deal.id);
               return (
                 <div
                   key={deal.id}
                   className={`rounded-2xl p-5 border transition-all flex flex-col justify-between shadow-lg ${
-                    isNewlyScanned
-                      ? 'bg-zinc-900/95 border-emerald-500/50 ring-1 ring-emerald-500/20'
-                      : deal.hasActiveDeal
+                    deal.hasActiveDeal
                       ? 'bg-zinc-900/90 border-amber-500/30 hover:border-amber-400/60'
                       : 'bg-zinc-900/50 border-zinc-800 opacity-75'
                   }`}
@@ -921,11 +623,6 @@ export const GlassDealsFinderView: React.FC<GlassDealsFinderViewProps> = ({
                     {/* Top Row: Category Badge, Province, City & Distance + Delete */}
                     <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        {isNewlyScanned && (
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-500 text-zinc-950 uppercase tracking-wider">
-                            ✨ Nieuw Gescand
-                          </span>
-                        )}
                         <span
                           className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${catMeta.badgeBg} ${catMeta.badgeText} ${catMeta.badgeBorder}`}
                         >

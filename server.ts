@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express from 'express';
+import compression from 'compression';
 import { execSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -45,6 +46,7 @@ async function startServer() {
   await centralDb.init();
 
   const app = express();
+  app.use(compression());
   const PORT = Number(process.env.PORT) || 3000;
 
   // Beveiligingsheaders & pad-blokkade op elke request
@@ -89,7 +91,7 @@ async function startServer() {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('X-Permitted-Cross-Domain-Policies', 'none');
-    res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), payment=(), usb=()');
+    res.setHeader('Permissions-Policy', 'camera=(self), geolocation=(self), microphone=(), payment=(), usb=()');
 
     const fullUrl = req.originalUrl || req.url || '';
     const rawPath = (req.path || fullUrl).split('?')[0];
@@ -784,6 +786,26 @@ async function startServer() {
     }
   });
 
+  // AVG / GDPR Recht op vergetelheid: volledig verwijderen van het eigen account en alle gegevens
+  app.delete('/api/me/account', requireAuth, async (req, res) => {
+    try {
+      const authUser = req.authUser!;
+      const profile = authUser.email
+        ? await centralDb.getUserByEmail(authUser.email)
+        : await centralDb.getUserById(authUser.uid);
+      const effectiveUid = profile?.id || authUser.uid;
+
+      await centralDb.deleteUserAccount(effectiveUid);
+      if (authUser.uid && authUser.uid !== effectiveUid) {
+        await centralDb.deleteUserAccount(authUser.uid);
+      }
+      clearSessionCookie(res, req);
+      res.json({ ok: true, deleted: true });
+    } catch {
+      res.status(500).json({ error: 'Kon account niet volledig verwijderen uit de database.' });
+    }
+  });
+
   // ==========================================================================
   // 3A. VRIENDEN & DELEN API
   // ==========================================================================
@@ -911,27 +933,906 @@ async function startServer() {
         : await centralDb.getUserById(authUser.uid);
       const effectiveUid = profile?.id || authUser.uid;
 
-      const { friendId, pubCrawl } = (req.body || {}) as {
+      const { friendId, friendIds, pubCrawl } = (req.body || {}) as {
         friendId?: string;
+        friendIds?: string[];
         pubCrawl?: Record<string, unknown>;
       };
-      if (!friendId || !pubCrawl || typeof pubCrawl !== 'object') {
-        res.status(400).json({ error: 'Kies een vriend en een geldige kroegentocht om te delen.' });
+
+      const targetIds = Array.from(
+        new Set(
+          [
+            ...(typeof friendId === 'string' && friendId.trim() ? [friendId.trim()] : []),
+            ...(Array.isArray(friendIds)
+              ? friendIds
+                  .filter((id): id is string => typeof id === 'string' && Boolean(id.trim()))
+                  .map((id) => id.trim())
+              : []),
+          ].slice(0, 25)
+        )
+      );
+
+      if (targetIds.length === 0 || !pubCrawl || typeof pubCrawl !== 'object') {
+        res.status(400).json({ error: 'Kies minimaal één vriend en een geldige kroegentocht om te delen.' });
         return;
       }
 
-      const result = await centralDb.sharePubCrawlWithFriend(effectiveUid, friendId, pubCrawl);
+      if (targetIds.length === 1) {
+        const result = await centralDb.sharePubCrawlWithFriend(effectiveUid, targetIds[0], pubCrawl);
+        if (!result.success) {
+          res.status(400).json({ error: result.message });
+          return;
+        }
+        res.json({
+          ok: true,
+          message: result.message,
+          invite: result.invite,
+          sharedCrawl: result.sharedCrawl,
+        });
+        return;
+      }
+
+      let sentCount = 0;
+      const errors: string[] = [];
+      for (const fid of targetIds) {
+        const result = await centralDb.sharePubCrawlWithFriend(effectiveUid, fid, pubCrawl);
+        if (result.success) {
+          sentCount += 1;
+        } else {
+          errors.push(result.message);
+        }
+      }
+
+      if (sentCount === 0) {
+        res.status(400).json({ error: errors[0] || 'Kon geen uitnodigingen versturen.' });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        sentCount,
+        message: `Kroegentocht-uitnodiging verstuurd naar ${sentCount} ${sentCount === 1 ? 'vriend' : 'vrienden'}! Zij krijgen een melding om deze te accepteren of af te wijzen.`,
+      });
+    } catch {
+      res.status(500).json({ error: 'Kon kroegentocht niet delen met je vrienden.' });
+    }
+  });
+
+  app.get('/api/pub-crawls/invites', requireAuth, async (req, res) => {
+    try {
+      const authUser = req.authUser!;
+      const profile = authUser.email
+        ? await centralDb.getUserByEmail(authUser.email)
+        : await centralDb.getUserById(authUser.uid);
+      const effectiveUid = profile?.id || authUser.uid;
+      const invites = await centralDb.getPendingPubCrawlInvites(effectiveUid);
+      res.json({ invites });
+    } catch {
+      res.status(500).json({ error: 'Kon kroegentocht-uitnodigingen niet ophalen.' });
+    }
+  });
+
+  app.post('/api/pub-crawls/invites/:inviteId/respond', requireAuth, async (req, res) => {
+    try {
+      const authUser = req.authUser!;
+      const profile = authUser.email
+        ? await centralDb.getUserByEmail(authUser.email)
+        : await centralDb.getUserById(authUser.uid);
+      const effectiveUid = profile?.id || authUser.uid;
+
+      const { decision } = (req.body || {}) as { decision?: string };
+      if (decision !== 'accepted' && decision !== 'declined') {
+        res.status(400).json({ error: 'Ongeldige keuze. Kies accepteren of afwijzen.' });
+        return;
+      }
+
+      const result = await centralDb.respondToPubCrawlInvite(
+        effectiveUid,
+        req.params.inviteId,
+        decision
+      );
       if (!result.success) {
         res.status(400).json({ error: result.message });
         return;
       }
+
       res.json({
         ok: true,
+        decision: result.decision,
+        pubCrawl: result.pubCrawl,
         message: result.message,
-        sharedCrawl: result.sharedCrawl,
       });
     } catch {
-      res.status(500).json({ error: 'Kon kroegentocht niet delen met je vriend.' });
+      res.status(500).json({ error: 'Kon uitnodiging niet verwerken.' });
+    }
+  });
+
+  // In-app wandelroute & Nederlandse routebeschrijving (OpenStreetMap Nominatim + OSRM Foot)
+  app.post('/api/pub-crawls/route', async (req, res) => {
+    try {
+      const body = (req.body || {}) as {
+        city?: string;
+        stops?: Array<{
+          id?: string;
+          pubName?: string;
+          address?: string;
+          city?: string;
+          specialty?: string;
+          recommendedBeer?: string;
+          notes?: string;
+          lat?: number;
+          lng?: number;
+        }>;
+        userLocation?: { lat?: number; lng?: number } | null;
+      };
+
+      const city = sanitizeServerString(body.city, 100, 'Nederland');
+      const rawStops = Array.isArray(body.stops) ? body.stops.slice(0, 15) : [];
+      if (rawStops.length === 0) {
+        res.status(400).json({ error: 'Geen kroegen opgegeven voor de routebeschrijving.' });
+        return;
+      }
+
+      const hasValidUserLoc =
+        Boolean(body.userLocation) &&
+        typeof body.userLocation?.lat === 'number' &&
+        typeof body.userLocation?.lng === 'number' &&
+        Number.isFinite(body.userLocation.lat) &&
+        Number.isFinite(body.userLocation.lng) &&
+        Math.abs(body.userLocation.lat) <= 90 &&
+        Math.abs(body.userLocation.lng) <= 180;
+
+      // Helper om een query via Nominatim om te zetten in coördinaten
+      const geocodeQuery = async (query: string): Promise<{ lat: number; lng: number } | null> => {
+        try {
+          const nomRes = await fetch(
+            `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(query)}&limit=1`,
+            {
+              headers: {
+                'User-Agent': 'Cervisium-KroegentochtRoute/1.0 (https://cervisium.nl)',
+                Accept: 'application/json',
+              },
+              signal: AbortSignal.timeout(3500),
+            }
+          );
+          if (!nomRes.ok) return null;
+          const nomData = (await nomRes.json()) as Array<{ lat?: string; lon?: string }>;
+          if (Array.isArray(nomData) && nomData.length > 0) {
+            const lat = Number(nomData[0].lat);
+            const lng = Number(nomData[0].lon);
+            if (Number.isFinite(lat) && Number.isFinite(lng)) {
+              return { lat, lng };
+            }
+          }
+        } catch {
+          // Negeer timeout
+        }
+        return null;
+      };
+
+      // Haversine afstand in meters
+      const haversineMeters = (lat1: number, lng1: number, lat2: number, lng2: number): number => {
+        const R = 6371000;
+        const toRad = (deg: number) => (deg * Math.PI) / 180;
+        const dLat = toRad(lat2 - lat1);
+        const dLng = toRad(lng2 - lng1);
+        const a =
+          Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+          Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+        return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+      };
+
+      // Zoek zo nodig het centrum van de stad op als fallback
+      let cityCenter: { lat: number; lng: number } | null = null;
+      const missingCoordsCount = rawStops.filter(
+        (s) => !(typeof s.lat === 'number' && typeof s.lng === 'number' && Number.isFinite(s.lat) && Number.isFinite(s.lng))
+      ).length;
+
+      if (missingCoordsCount > 0) {
+        cityCenter = await geocodeQuery(`${city}, Nederland`);
+      }
+
+      const resolvedStops = [];
+      for (let i = 0; i < rawStops.length; i++) {
+        const s = rawStops[i];
+        const pubName = sanitizeServerString(s.pubName, 140, `Stop ${i + 1}`);
+        const address = sanitizeServerString(s.address, 200, `Centrum, ${city}`);
+        const stopCity = sanitizeServerString(s.city, 100, city);
+
+        let lat = typeof s.lat === 'number' && Number.isFinite(s.lat) ? s.lat : undefined;
+        let lng = typeof s.lng === 'number' && Number.isFinite(s.lng) ? s.lng : undefined;
+
+        if (lat === undefined || lng === undefined) {
+          // Probeer eerst op kroegnaam + plaats, daarna op adres + plaats
+          const foundByName = await geocodeQuery(`${pubName}, ${stopCity}`);
+          if (foundByName) {
+            lat = foundByName.lat;
+            lng = foundByName.lng;
+          } else if (address && !/^centrum/i.test(address)) {
+            const foundByAddress = await geocodeQuery(`${address}, ${stopCity}`);
+            if (foundByAddress) {
+              lat = foundByAddress.lat;
+              lng = foundByAddress.lng;
+            }
+          }
+          if ((lat === undefined || lng === undefined) && cityCenter) {
+            // Subtiele spreiding rond het centrum zodat pins niet op exact dezelfde pixel liggen
+            const angle = (i / Math.max(1, rawStops.length)) * Math.PI * 2;
+            lat = Number((cityCenter.lat + Math.cos(angle) * 0.0014).toFixed(6));
+            lng = Number((cityCenter.lng + Math.sin(angle) * 0.002).toFixed(6));
+          }
+        }
+
+        resolvedStops.push({
+          id: sanitizeServerString(s.id, 128, `stop_${i + 1}`),
+          pubName,
+          address,
+          city: stopCity,
+          specialty: sanitizeServerString(s.specialty, 250),
+          recommendedBeer: sanitizeServerString(s.recommendedBeer, 140),
+          notes: sanitizeServerString(s.notes, 400),
+          lat,
+          lng,
+        });
+      }
+
+      const waypoints: Array<{ name: string; lat: number; lng: number }> = [];
+      if (hasValidUserLoc) {
+        waypoints.push({
+          name: 'Jouw huidige locatie',
+          lat: body.userLocation!.lat!,
+          lng: body.userLocation!.lng!,
+        });
+      }
+      for (const st of resolvedStops) {
+        if (typeof st.lat === 'number' && typeof st.lng === 'number') {
+          waypoints.push({ name: st.pubName, lat: st.lat, lng: st.lng });
+        }
+      }
+
+      // Helper om OSRM maneuvers te vertalen naar heldere Nederlandse loopinstructies
+      const formatDutchStep = (
+        maneuver: { type?: string; modifier?: string; exit?: number; bearing_after?: number },
+        streetName: string,
+        destinationName: string
+      ): string => {
+        const type = (maneuver.type || 'continue').toLowerCase();
+        const mod = (maneuver.modifier || '').toLowerCase();
+        const road = streetName ? ` ${streetName}` : '';
+        const viaRoad = streetName ? ` via ${streetName}` : '';
+        const ontoRoad = streetName ? ` naar ${streetName}` : '';
+
+        const compassDir = (bearing?: number): string => {
+          if (typeof bearing !== 'number' || !Number.isFinite(bearing)) return '';
+          const dirs = ['noorden', 'noordoosten', 'oosten', 'zuidoosten', 'zuiden', 'zuidwesten', 'westen', 'noordwesten'];
+          return ` richting het ${dirs[Math.round(bearing / 45) % 8]}`;
+        };
+
+        const turnText = (m: string): string => {
+          switch (m) {
+            case 'left':
+              return `Sla linksaf${ontoRoad}`;
+            case 'right':
+              return `Sla rechtsaf${ontoRoad}`;
+            case 'slight left':
+              return `Houd links aan${ontoRoad}`;
+            case 'slight right':
+              return `Houd rechts aan${ontoRoad}`;
+            case 'sharp left':
+              return `Sla scherp linksaf${ontoRoad}`;
+            case 'sharp right':
+              return `Sla scherp rechtsaf${ontoRoad}`;
+            case 'uturn':
+              return `Keer om${viaRoad}`;
+            case 'straight':
+            default:
+              return streetName ? `Loop rechtdoor op ${streetName}` : 'Loop rechtdoor';
+          }
+        };
+
+        switch (type) {
+          case 'depart':
+            return `Vertrek${compassDir(maneuver.bearing_after)}${viaRoad}`;
+          case 'arrive':
+            return `Je bent aangekomen bij ${destinationName}`;
+          case 'turn':
+          case 'end of road':
+          case 'fork':
+          case 'off ramp':
+          case 'on ramp':
+            return turnText(mod);
+          case 'roundabout':
+          case 'rotary':
+            return maneuver.exit
+              ? `Neem op de rotonde de ${maneuver.exit}e afslag${ontoRoad}`
+              : `Volg de rotonde${ontoRoad}`;
+          case 'new name':
+            return streetName ? `Vervolg je weg op ${streetName}` : 'Loop rechtdoor';
+          case 'continue':
+          default:
+            if (mod && mod !== 'straight') return turnText(mod);
+            return road ? `Volg${road}` : 'Loop rechtdoor';
+        }
+      };
+
+      type RouteStepOut = {
+        instruction: string;
+        streetName: string;
+        distanceMeters: number;
+        durationSeconds: number;
+        maneuverType: string;
+        modifier?: string;
+        location?: [number, number];
+      };
+      type RouteLegOut = {
+        index: number;
+        fromName: string;
+        toName: string;
+        distanceMeters: number;
+        durationSeconds: number;
+        geometry: Array<[number, number]>;
+        steps: RouteStepOut[];
+      };
+
+      let routeGeometry: Array<[number, number]> = [];
+      let routeLegs: RouteLegOut[] = [];
+      let totalDistanceMeters = 0;
+      let totalDurationSeconds = 0;
+      let source: 'osrm' | 'fallback' = 'fallback';
+
+      if (waypoints.length >= 2) {
+        const coordString = waypoints.map((w) => `${w.lng},${w.lat}`).join(';');
+        const osrmEndpoints = [
+          `https://routing.openstreetmap.de/routed-foot/route/v1/foot/${coordString}?overview=full&geometries=geojson&steps=true`,
+          `https://router.project-osrm.org/route/v1/foot/${coordString}?overview=full&geometries=geojson&steps=true`,
+        ];
+
+        for (const endpoint of osrmEndpoints) {
+          try {
+            const osrmRes = await fetch(endpoint, {
+              headers: {
+                'User-Agent': 'Cervisium-KroegentochtRoute/1.0 (https://cervisium.nl)',
+                Accept: 'application/json',
+              },
+              signal: AbortSignal.timeout(5500),
+            });
+            if (!osrmRes.ok) continue;
+            const osrmData = (await osrmRes.json()) as {
+              code?: string;
+              routes?: Array<{
+                distance?: number;
+                duration?: number;
+                geometry?: { coordinates?: Array<[number, number]> };
+                legs?: Array<{
+                  distance?: number;
+                  duration?: number;
+                  steps?: Array<{
+                    distance?: number;
+                    duration?: number;
+                    name?: string;
+                    geometry?: { coordinates?: Array<[number, number]> };
+                    maneuver?: {
+                      type?: string;
+                      modifier?: string;
+                      exit?: number;
+                      bearing_after?: number;
+                      location?: [number, number];
+                    };
+                  }>;
+                }>;
+              }>;
+            };
+
+            const bestRoute = osrmData.routes?.[0];
+            if (!bestRoute || !Array.isArray(bestRoute.legs)) continue;
+
+            routeGeometry = (bestRoute.geometry?.coordinates || []).map(
+              ([lon, lat]) => [lat, lon] as [number, number]
+            );
+            totalDistanceMeters = Math.round(bestRoute.distance || 0);
+            // Zorg voor realistische wandeltijd (ca. 4.8 km/u = 1.33 m/s) als OSRM auto-snelheid teruggeeft
+            const rawDuration = Math.round(bestRoute.duration || 0);
+            const walkingEstimate = Math.round(totalDistanceMeters / 1.33);
+            totalDurationSeconds =
+              rawDuration > 0 && rawDuration >= walkingEstimate * 0.65
+                ? rawDuration
+                : walkingEstimate;
+
+            routeLegs = bestRoute.legs.map((leg, legIdx) => {
+              const fromWp = waypoints[legIdx];
+              const toWp = waypoints[legIdx + 1];
+              const legDist = Math.round(leg.distance || 0);
+              const legRawDur = Math.round(leg.duration || 0);
+              const legWalkEst = Math.round(legDist / 1.33);
+              const legDur =
+                legRawDur > 0 && legRawDur >= legWalkEst * 0.65 ? legRawDur : legWalkEst;
+
+              const legCoords: Array<[number, number]> = [];
+              const steps: RouteStepOut[] = (leg.steps || []).map((st) => {
+                const stepCoords = (st.geometry?.coordinates || []).map(
+                  ([lon, lat]) => [lat, lon] as [number, number]
+                );
+                for (const pt of stepCoords) {
+                  legCoords.push(pt);
+                }
+                const stDist = Math.round(st.distance || 0);
+                const stRawDur = Math.round(st.duration || 0);
+                const stWalkEst = Math.round(stDist / 1.33);
+                const streetName = (st.name || '').trim();
+                const man = st.maneuver || {};
+                const loc =
+                  Array.isArray(man.location) && man.location.length === 2
+                    ? ([man.location[1], man.location[0]] as [number, number])
+                    : undefined;
+
+                return {
+                  instruction: formatDutchStep(man, streetName, toWp?.name || 'bestemming'),
+                  streetName,
+                  distanceMeters: stDist,
+                  durationSeconds:
+                    stRawDur > 0 && stRawDur >= stWalkEst * 0.65 ? stRawDur : stWalkEst,
+                  maneuverType: man.type || 'continue',
+                  modifier: man.modifier,
+                  location: loc,
+                };
+              });
+
+              return {
+                index: legIdx,
+                fromName: fromWp?.name || `Stop ${legIdx + 1}`,
+                toName: toWp?.name || `Stop ${legIdx + 2}`,
+                distanceMeters: legDist,
+                durationSeconds: legDur,
+                geometry:
+                  legCoords.length >= 2
+                    ? legCoords
+                    : fromWp && toWp
+                    ? [
+                        [fromWp.lat, fromWp.lng],
+                        [toWp.lat, toWp.lng],
+                      ]
+                    : [],
+                steps,
+              };
+            });
+
+            source = 'osrm';
+            break;
+          } catch {
+            // Probeer volgende OSRM server
+          }
+        }
+      }
+
+      // Fallback als OSRM tijdelijk niet bereikbaar is: rechte lijn met realistische loopafstand (x1.25 voor straten)
+      if (source !== 'osrm' && waypoints.length >= 2) {
+        routeGeometry = waypoints.map((w) => [w.lat, w.lng] as [number, number]);
+        routeLegs = [];
+        totalDistanceMeters = 0;
+        totalDurationSeconds = 0;
+        for (let i = 0; i < waypoints.length - 1; i++) {
+          const fromWp = waypoints[i];
+          const toWp = waypoints[i + 1];
+          const straightMeters = haversineMeters(fromWp.lat, fromWp.lng, toWp.lat, toWp.lng);
+          const estMeters = Math.round(straightMeters * 1.25);
+          const estSeconds = Math.max(60, Math.round(estMeters / 1.33));
+          totalDistanceMeters += estMeters;
+          totalDurationSeconds += estSeconds;
+          routeLegs.push({
+            index: i,
+            fromName: fromWp.name,
+            toName: toWp.name,
+            distanceMeters: estMeters,
+            durationSeconds: estSeconds,
+            geometry: [
+              [fromWp.lat, fromWp.lng],
+              [toWp.lat, toWp.lng],
+            ],
+            steps: [
+              {
+                instruction: `Loop vanaf ${fromWp.name} richting ${toWp.name}`,
+                streetName: '',
+                distanceMeters: estMeters,
+                durationSeconds: estSeconds,
+                maneuverType: 'depart',
+                location: [fromWp.lat, fromWp.lng],
+              },
+              {
+                instruction: `Je bent aangekomen bij ${toWp.name}`,
+                streetName: '',
+                distanceMeters: 0,
+                durationSeconds: 0,
+                maneuverType: 'arrive',
+                location: [toWp.lat, toWp.lng],
+              },
+            ],
+          });
+        }
+      }
+
+      res.json({
+        stops: resolvedStops,
+        geometry: routeGeometry,
+        totalDistanceMeters,
+        totalDurationSeconds,
+        legs: routeLegs,
+        startsFromUserLocation: hasValidUserLoc,
+        source,
+      });
+    } catch {
+      res.status(500).json({ error: 'Kon de wandelroute niet berekenen.' });
+    }
+  });
+
+  // 100% Open-Source & Gratis Straatbeeld (Panoramax + KartaView + Wikimedia Commons)
+  app.get('/api/pub-crawls/street-view', async (req, res) => {
+    try {
+      let lat = Number(req.query.lat);
+      let lng = Number(req.query.lng);
+      const pubName = sanitizeServerString(req.query.pubName, 140, 'Kroeg');
+      const city = sanitizeServerString(req.query.city, 100, 'Nederland');
+
+      const hasCoords =
+        Number.isFinite(lat) &&
+        Number.isFinite(lng) &&
+        Math.abs(lat) <= 90 &&
+        Math.abs(lng) <= 180 &&
+        !(lat === 0 && lng === 0);
+
+      if (!hasCoords) {
+        try {
+          const nomRes = await fetch(
+            `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(
+              `${pubName}, ${city}`
+            )}&limit=1`,
+            {
+              headers: {
+                'User-Agent': 'Cervisium-OpenStreetView/1.0 (https://cervisium.nl)',
+                Accept: 'application/json',
+              },
+              signal: AbortSignal.timeout(3500),
+            }
+          );
+          if (nomRes.ok) {
+            const nomData = (await nomRes.json()) as Array<{ lat?: string; lon?: string }>;
+            if (Array.isArray(nomData) && nomData.length > 0) {
+              lat = Number(nomData[0].lat);
+              lng = Number(nomData[0].lon);
+            }
+          }
+        } catch {
+          // Negeer geocode timeout
+        }
+      }
+
+      if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+        res.status(400).json({ error: 'Geen geldige locatie gevonden voor straatbeeld.' });
+        return;
+      }
+
+      const haversineMeters = (lat1: number, lng1: number, lat2: number, lng2: number): number => {
+        const R = 6371000;
+        const toRad = (deg: number) => (deg * Math.PI) / 180;
+        const dLat = toRad(lat2 - lat1);
+        const dLng = toRad(lng2 - lng1);
+        const a =
+          Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+          Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
+        return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+      };
+
+      type OpenStreetPhoto = {
+        id: string;
+        source: 'Panoramax' | 'KartaView' | 'Wikimedia Commons';
+        imageUrl: string;
+        thumbUrl: string;
+        lat: number;
+        lng: number;
+        distanceMeters: number;
+        heading?: number;
+        is360: boolean;
+        capturedAt?: string;
+        author?: string;
+        title?: string;
+        viewerUrl: string;
+      };
+
+      // 1. Panoramax (Open-source STAC street-level imagery & 360° panoramas, 100% gratis)
+      const fetchPanoramax = async (): Promise<OpenStreetPhoto[]> => {
+        const tryBox = async (dLat: number, dLng: number): Promise<OpenStreetPhoto[]> => {
+          const bbox = `${(lng - dLng).toFixed(6)},${(lat - dLat).toFixed(6)},${(
+            lng + dLng
+          ).toFixed(6)},${(lat + dLat).toFixed(6)}`;
+          const pRes = await fetch(
+            `https://api.panoramax.xyz/api/search?bbox=${encodeURIComponent(bbox)}&limit=12`,
+            {
+              headers: {
+                'User-Agent': 'Cervisium-OpenStreetView/1.0 (https://cervisium.nl)',
+                Accept: 'application/geo+json, application/json',
+              },
+              signal: AbortSignal.timeout(4000),
+            }
+          );
+          if (!pRes.ok) return [];
+          const pJson = (await pRes.json()) as {
+            features?: Array<{
+              id?: string;
+              geometry?: { coordinates?: [number, number] };
+              properties?: Record<string, unknown>;
+              assets?: {
+                hd?: { href?: string };
+                sd?: { href?: string };
+                thumb?: { href?: string };
+              };
+            }>;
+          };
+
+          const items: OpenStreetPhoto[] = [];
+          for (const feat of pJson.features || []) {
+            const coords = feat.geometry?.coordinates;
+            if (!Array.isArray(coords) || coords.length < 2) continue;
+            const pLng = Number(coords[0]);
+            const pLat = Number(coords[1]);
+            if (!Number.isFinite(pLat) || !Number.isFinite(pLng)) continue;
+
+            const imageUrl = feat.assets?.sd?.href || feat.assets?.hd?.href || feat.assets?.thumb?.href;
+            const thumbUrl = feat.assets?.thumb?.href || feat.assets?.sd?.href || imageUrl;
+            if (!imageUrl || !imageUrl.startsWith('http')) continue;
+
+            const props = feat.properties || {};
+            const interior = props['pers:interior_orientation'] as
+              | { field_of_view?: number }
+              | undefined;
+            const fov = Number(interior?.field_of_view ?? 0);
+            const pType = String(props['panoramax:type'] || props['geovisio:image_type'] || '').toLowerCase();
+            const is360 = fov >= 340 || pType === 'equirectangular';
+
+            const rawAzimuth =
+              props['view:azimuth'] ?? props['pers:azimuth'] ?? props['exif:GPSImgDirection'];
+            const heading =
+              typeof rawAzimuth === 'number' && Number.isFinite(rawAzimuth)
+                ? Math.round(((rawAzimuth % 360) + 360) % 360)
+                : undefined;
+
+            const providers = props.providers as Array<{ name?: string }> | undefined;
+            const author = providers?.[0]?.name ? sanitizeServerString(providers[0].name, 80) : undefined;
+            const capturedAt =
+              typeof props.datetime === 'string' ? props.datetime : undefined;
+            const picId = String(feat.id || `${pLat}_${pLng}`);
+
+            items.push({
+              id: `panoramax_${picId}`,
+              source: 'Panoramax',
+              imageUrl,
+              thumbUrl: thumbUrl || imageUrl,
+              lat: pLat,
+              lng: pLng,
+              distanceMeters: haversineMeters(lat, lng, pLat, pLng),
+              heading,
+              is360,
+              capturedAt,
+              author,
+              viewerUrl: `https://api.panoramax.xyz/#focus=pic&pic=${encodeURIComponent(picId)}`,
+            });
+          }
+          return items;
+        };
+
+        try {
+          const close = await tryBox(0.0014, 0.0022);
+          if (close.length > 0) return close;
+          return await tryBox(0.0032, 0.0048);
+        } catch {
+          return [];
+        }
+      };
+
+      // 2. KartaView / OpenStreetCam (Open-source street-level imagery, 100% gratis)
+      const fetchKartaView = async (): Promise<OpenStreetPhoto[]> => {
+        try {
+          const kvUrl = `https://api.openstreetcam.org/2.0/photo/?lat=${lat.toFixed(
+            6
+          )}&lng=${lng.toFixed(6)}&radius=280&zoomLevel=16&itemsPerPage=10`;
+          const kvRes = await fetch(kvUrl, {
+            headers: {
+              'User-Agent': 'Cervisium-OpenStreetView/1.0 (https://cervisium.nl)',
+              Accept: 'application/json',
+            },
+            signal: AbortSignal.timeout(4000),
+          });
+          if (!kvRes.ok) return [];
+          const kvJson = (await kvRes.json()) as {
+            result?: {
+              data?: Array<{
+                id?: string | number;
+                lat?: string | number;
+                lng?: string | number;
+                heading?: string | number;
+                shotDate?: string;
+                dateAdded?: string;
+                username?: string;
+                sequenceId?: string | number;
+                sequenceIndex?: string | number;
+                projection?: string;
+                fileurlProc?: string;
+                fileurlLTh?: string;
+                fileurlTh?: string;
+              }>;
+            };
+          };
+
+          const items: OpenStreetPhoto[] = [];
+          for (const row of kvJson.result?.data || []) {
+            const pLat = Number(row.lat);
+            const pLng = Number(row.lng);
+            if (!Number.isFinite(pLat) || !Number.isFinite(pLng)) continue;
+            const imageUrl = row.fileurlLTh || row.fileurlProc || row.fileurlTh;
+            const thumbUrl = row.fileurlTh || row.fileurlLTh || imageUrl;
+            if (!imageUrl || !imageUrl.startsWith('http')) continue;
+
+            const rawHeading = Number(row.heading);
+            const heading = Number.isFinite(rawHeading)
+              ? Math.round(((rawHeading % 360) + 360) % 360)
+              : undefined;
+            const proj = String(row.projection || '').toUpperCase();
+            const is360 = proj.includes('EQUI') || proj.includes('SPHERE');
+
+            const viewerUrl =
+              row.sequenceId && row.sequenceIndex !== undefined
+                ? `https://kartaview.org/details/${row.sequenceId}/${row.sequenceIndex}`
+                : `https://kartaview.org/map/@${pLat},${pLng},18z`;
+
+            items.push({
+              id: `kartaview_${row.id || `${pLat}_${pLng}`}`,
+              source: 'KartaView',
+              imageUrl,
+              thumbUrl: thumbUrl || imageUrl,
+              lat: pLat,
+              lng: pLng,
+              distanceMeters: haversineMeters(lat, lng, pLat, pLng),
+              heading,
+              is360,
+              capturedAt: row.shotDate || row.dateAdded,
+              author: row.username ? sanitizeServerString(row.username, 80) : undefined,
+              viewerUrl,
+            });
+          }
+          return items;
+        } catch {
+          return [];
+        }
+      };
+
+      // 3. Wikimedia Commons Geosearch (Gratis open-license foto's van straten & gebouwen in de buurt)
+      const fetchWikimedia = async (): Promise<OpenStreetPhoto[]> => {
+        try {
+          const wmUrl = `https://commons.wikimedia.org/w/api.php?action=query&generator=geosearch&ggscoord=${lat.toFixed(
+            6
+          )}|${lng.toFixed(
+            6
+          )}&ggsradius=320&ggsnamespace=6&ggslimit=10&prop=imageinfo|coordinates&iiprop=url|timestamp|extmetadata&iiurlwidth=1280&format=json`;
+          const wmRes = await fetch(wmUrl, {
+            headers: {
+              'User-Agent': 'Cervisium-OpenStreetView/1.0 (https://cervisium.nl)',
+              Accept: 'application/json',
+            },
+            signal: AbortSignal.timeout(4000),
+          });
+          if (!wmRes.ok) return [];
+          const wmJson = (await wmRes.json()) as {
+            query?: {
+              pages?: Record<
+                string,
+                {
+                  pageid?: number;
+                  title?: string;
+                  coordinates?: Array<{ lat?: number; lon?: number }>;
+                  imageinfo?: Array<{
+                    url?: string;
+                    thumburl?: string;
+                    descriptionurl?: string;
+                    timestamp?: string;
+                    extmetadata?: {
+                      Artist?: { value?: string };
+                    };
+                  }>;
+                }
+              >;
+            };
+          };
+
+          const items: OpenStreetPhoto[] = [];
+          const pages = Object.values(wmJson.query?.pages || {});
+          for (const page of pages) {
+            const titleRaw = String(page.title || '');
+            if (!/\.(jpe?g|png|webp)$/i.test(titleRaw)) continue;
+            const info = page.imageinfo?.[0];
+            const imageUrl = info?.thumburl || info?.url;
+            if (!imageUrl || !imageUrl.startsWith('http')) continue;
+
+            const pLat = Number(page.coordinates?.[0]?.lat ?? lat);
+            const pLng = Number(page.coordinates?.[0]?.lon ?? lng);
+            const cleanTitle = titleRaw
+              .replace(/^File:/i, '')
+              .replace(/\.(jpe?g|png|webp)$/i, '')
+              .replace(/_/g, ' ')
+              .trim();
+            const rawArtist = String(info?.extmetadata?.Artist?.value || '')
+              .replace(/<[^>]+>/g, '')
+              .replace(/\s+/g, ' ')
+              .trim();
+
+            items.push({
+              id: `wikimedia_${page.pageid || cleanTitle}`,
+              source: 'Wikimedia Commons',
+              imageUrl,
+              thumbUrl: info?.thumburl || imageUrl,
+              lat: Number.isFinite(pLat) ? pLat : lat,
+              lng: Number.isFinite(pLng) ? pLng : lng,
+              distanceMeters: haversineMeters(
+                lat,
+                lng,
+                Number.isFinite(pLat) ? pLat : lat,
+                Number.isFinite(pLng) ? pLng : lng
+              ),
+              is360: false,
+              capturedAt: info?.timestamp,
+              author: rawArtist ? sanitizeServerString(rawArtist, 80) : undefined,
+              title: sanitizeServerString(cleanTitle, 120),
+              viewerUrl:
+                info?.descriptionurl ||
+                `https://commons.wikimedia.org/wiki/${encodeURIComponent(titleRaw)}`,
+            });
+          }
+          return items;
+        } catch {
+          return [];
+        }
+      };
+
+      const [panoramaxPhotos, kartaviewPhotos, wikimediaPhotos] = await Promise.all([
+        fetchPanoramax(),
+        fetchKartaView(),
+        fetchWikimedia(),
+      ]);
+
+      // Prioriteer echte 360° & straatbeeld-opnames (Panoramax & KartaView) dicht bij de kroeg, daarna Wikimedia foto's
+      const streetLevel = [...panoramaxPhotos, ...kartaviewPhotos].sort((a, b) => {
+        if (a.is360 !== b.is360 && Math.abs(a.distanceMeters - b.distanceMeters) < 60) {
+          return a.is360 ? -1 : 1;
+        }
+        return a.distanceMeters - b.distanceMeters;
+      });
+      const landmarkPhotos = [...wikimediaPhotos].sort(
+        (a, b) => a.distanceMeters - b.distanceMeters
+      );
+
+      // Combineer tot max 12 unieke opnames
+      const combined: OpenStreetPhoto[] = [];
+      const seenUrls = new Set<string>();
+      for (const photo of [...streetLevel.slice(0, 8), ...landmarkPhotos.slice(0, 6)]) {
+        if (seenUrls.has(photo.imageUrl)) continue;
+        seenUrls.add(photo.imageUrl);
+        combined.push(photo);
+        if (combined.length >= 12) break;
+      }
+
+      res.json({
+        lat,
+        lng,
+        pubName,
+        city,
+        photos: combined,
+        openStreetMapUrl: `https://www.openstreetmap.org/?mlat=${lat.toFixed(
+          6
+        )}&mlon=${lng.toFixed(6)}#map=18/${lat.toFixed(6)}/${lng.toFixed(6)}`,
+        panoramaxUrl: `https://api.panoramax.xyz/#focus=map&map=18/${lat.toFixed(
+          6
+        )}/${lng.toFixed(6)}`,
+        kartaviewUrl: `https://kartaview.org/map/@${lat.toFixed(6)},${lng.toFixed(6)},18z`,
+      });
+    } catch {
+      res.status(500).json({ error: 'Kon open-source straatbeeld niet ophalen.' });
     }
   });
 
@@ -941,6 +1842,7 @@ async function startServer() {
         city?: string;
         stopCount?: number;
         theme?: string;
+        excludePubNames?: string[];
       };
       const rawCity = sanitizeServerString(body.city, 80).trim();
       if (!rawCity) {
@@ -949,6 +1851,12 @@ async function startServer() {
       }
       const stopCount = Math.min(8, Math.max(2, Number(body.stopCount) || 4));
       const theme = sanitizeServerString(body.theme, 60, 'mix');
+      const excludedSet = new Set(
+        (Array.isArray(body.excludePubNames) ? body.excludePubNames : [])
+          .slice(0, 40)
+          .map((n) => sanitizeServerString(n, 120).trim().toLowerCase())
+          .filter(Boolean)
+      );
 
       // Zoek echte kroegen/cafés in de opgegeven stad of het dorp via OpenStreetMap Nominatim + Overpass API
       let centerLat: number | undefined;
@@ -1006,12 +1914,12 @@ async function startServer() {
 
       if (centerLat !== undefined && centerLng !== undefined) {
         try {
-          const overpassQuery = `[out:json][timeout:5];(node["amenity"~"pub|bar|cafe|biergarten"](around:2500,${centerLat},${centerLng});way["amenity"~"pub|bar|cafe|biergarten"](around:2500,${centerLat},${centerLng});node["craft"="brewery"](around:3500,${centerLat},${centerLng}););out center 45;`;
+          const overpassQuery = `[out:json][timeout:6];(node["amenity"~"pub|bar|cafe|biergarten"](around:3000,${centerLat},${centerLng});way["amenity"~"pub|bar|cafe|biergarten"](around:3000,${centerLat},${centerLng});node["craft"="brewery"](around:4000,${centerLat},${centerLng});way["craft"="brewery"](around:4000,${centerLat},${centerLng}););out center 120;`;
           const ovRes = await fetch('https://overpass-api.de/api/interpreter', {
             method: 'POST',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
             body: `data=${encodeURIComponent(overpassQuery)}`,
-            signal: AbortSignal.timeout(5500),
+            signal: AbortSignal.timeout(6500),
           });
           if (ovRes.ok) {
             const ovData = (await ovRes.json()) as {
@@ -1030,10 +1938,13 @@ async function startServer() {
               const lowerName = name.toLowerCase();
               // Filter koffietentjes/bakkerijen/lunchrooms/fastfood eruit
               if (
-                /starbucks|bagels|bakker|lunchroom|ijssalon|koffie|coffee|douwe egberts|hema|la place|mcdonald|burger king|kfc|subway|domino/i.test(
+                /starbucks|bagels|bakker|bakery|lunchroom|ijssalon|koffie|coffee|espresso|barista|patisserie|douwe egberts|hema|la place|mcdonald|burger king|kfc|subway|domino|dunkin|subway|broodjes|pannenkoek|theehuis/i.test(
                   lowerName
                 )
               ) {
+                continue;
+              }
+              if (tags.cuisine && /coffee_shop|ice_cream|donut|cake|tea/i.test(tags.cuisine)) {
                 continue;
               }
               if (seenNames.has(lowerName)) continue;
@@ -1054,22 +1965,31 @@ async function startServer() {
               const isBrewery =
                 tags.craft === 'brewery' ||
                 tags.microbrewery === 'yes' ||
-                /brouwerij|proeflokaal|biercaf|stadsbrouwerij|brewpub/i.test(lowerName);
+                /brouwerij|proeflokaal|biercaf|stadsbrouwerij|brewpub|taproom|taphuys/i.test(lowerName);
               const isPub =
                 tags.amenity === 'pub' ||
                 tags.amenity === 'bar' ||
-                /kroeg|café|cafe|taverne|tapperij|herberg|borrel|pub|bar/i.test(lowerName);
+                tags.amenity === 'biergarten' ||
+                /kroeg|café|cafe|taverne|tapperij|herberg|borrel|pub|bar|bier/i.test(lowerName);
 
-              let score = isPub ? 20 : 10;
-              if (isBrewery) score += 25;
-              if (theme === 'speciaalbier' && isBrewery) score += 20;
+              let score = isPub ? 22 : 12;
+              if (isBrewery) score += 16;
+              if (theme === 'speciaalbier' && isBrewery) score += 14;
               if (theme === 'bruin' && /bruin|oud|herberg|taverne|stam|café|cafe/i.test(lowerName)) {
-                score += 15;
+                score += 12;
               }
-              if (street) score += 5;
+              if (street) score += 4;
+
+              // Verlaag score voor recent gekozen kroegen en voeg variatie toe zodat elke generatie fris blijft
+              if (excludedSet.has(lowerName)) {
+                score -= 45;
+              }
+              score += Math.random() * 26;
 
               const specialty = isBrewery
                 ? 'Lokaal proeflokaal & vers gebrouwen speciaalbieren van de tap'
+                : tags.amenity === 'biergarten'
+                ? 'Gezellige biertuin en terras met ruime keuze aan bieren'
                 : tags.amenity === 'pub' || /bier/i.test(lowerName)
                 ? 'Gezellig biercafé met uitgebreide wisseltaps en flesbieren'
                 : 'Sfeervolle kroeg op loopafstand in het hart van de plaats';
@@ -1101,7 +2021,7 @@ async function startServer() {
         city: resolvedPlaceName,
         centerLat,
         centerLng,
-        osmPubs: osmPubs.slice(0, Math.max(stopCount * 2, 12)),
+        osmPubs: osmPubs.slice(0, Math.max(stopCount * 5, 36)),
       });
     } catch {
       res.status(500).json({ error: 'Kon kroegentocht niet genereren.' });
@@ -1148,231 +2068,6 @@ async function startServer() {
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Kon systeeminstellingen niet opslaan.',
-      });
-    }
-  });
-
-  // ==========================================================================
-  // 3B. LIVE WEBSITE & ACTIE VERIFICATIE (SSRF-beveiligde server-side checker)
-  // ==========================================================================
-  function isSafePublicUrl(rawUrl: string): URL | null {
-    try {
-      const parsed = new URL(rawUrl.trim());
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
-      const host = parsed.hostname.toLowerCase();
-      if (
-        !host ||
-        host === 'localhost' ||
-        host.endsWith('.local') ||
-        host.endsWith('.internal') ||
-        host.endsWith('.localhost') ||
-        host === '0.0.0.0' ||
-        host === '::1' ||
-        host === '[::1]' ||
-        /^127\./.test(host) ||
-        /^10\./.test(host) ||
-        /^192\.168\./.test(host) ||
-        /^169\.254\./.test(host) ||
-        /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
-        /^0\./.test(host)
-      ) {
-        return null;
-      }
-      return parsed;
-    } catch {
-      return null;
-    }
-  }
-
-  function decodeHtmlEntities(input: string): string {
-    return input
-      .replace(/&#(\d+);/g, (_m, dec) => String.fromCharCode(Number(dec)))
-      .replace(/&#x([0-9a-f]+);/gi, (_m, hex) => String.fromCharCode(parseInt(hex, 16)))
-      .replace(/&amp;/gi, '&')
-      .replace(/&ndash;|&#8211;/gi, '–')
-      .replace(/&mdash;|&#8212;/gi, '—')
-      .replace(/&rsquo;|&lsquo;|&#8217;|&#8216;/gi, "'")
-      .replace(/&ldquo;|&rdquo;|&#8220;|&#8221;|&quot;/gi, '"')
-      .replace(/&euro;/gi, '€')
-      .replace(/&nbsp;/gi, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-  }
-
-  app.post('/api/deals/verify-url', async (req, res) => {
-    try {
-      const { url, dealTitle = '', beerBrand = '', pubName = '' } = (req.body || {}) as {
-        url?: string;
-        dealTitle?: string;
-        beerBrand?: string;
-        pubName?: string;
-      };
-
-      if (!url || typeof url !== 'string') {
-        res.status(400).json({ verified: false, error: 'Geen geldige URL opgegeven.' });
-        return;
-      }
-
-      const safeTarget = isSafePublicUrl(url);
-      if (!safeTarget) {
-        res.status(400).json({ verified: false, error: 'Ongeldige of niet-publieke URL.' });
-        return;
-      }
-
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 7500);
-
-      let fetchRes: globalThis.Response;
-      try {
-        fetchRes = await fetch(safeTarget.href, {
-          method: 'GET',
-          redirect: 'follow',
-          signal: controller.signal,
-          headers: {
-            'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-            'Accept-Language': 'nl-NL,nl;q=0.9,en;q=0.8',
-          },
-        });
-      } finally {
-        clearTimeout(timeout);
-      }
-
-      const finalSafe = isSafePublicUrl(fetchRes.url || safeTarget.href);
-      if (!finalSafe) {
-        res.status(400).json({ verified: false, error: 'Redirect naar niet-publieke URL geblokkeerd.' });
-        return;
-      }
-
-      const rawHtml = (await fetchRes.text()).slice(0, 350_000);
-      const rawTitle =
-        rawHtml.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] ||
-        rawHtml.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
-        '';
-      const pageTitle = sanitizeServerString(decodeHtmlEntities(rawTitle), 150, finalSafe.hostname);
-
-      const metaDesc =
-        rawHtml.match(/<meta[^>]+name=["']description["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
-        rawHtml.match(/<meta[^>]+property=["']og:description["'][^>]+content=["']([^"']+)["']/i)?.[1] ||
-        '';
-
-      // Verwijder scripts, styles, nav en tags voor schone paginatekst
-      const cleanBlocks = rawHtml
-        .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-        .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-        .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
-        .replace(/<\/(p|div|h1|h2|h3|h4|li|tr|section|article)>/gi, '\n')
-        .replace(/<[^>]+>/g, ' ')
-        .split('\n')
-        .map((line) => decodeHtmlEntities(line))
-        .filter((line) => line.length >= 25 && line.length <= 420);
-
-      const fullTextLower = `${pageTitle} ${decodeHtmlEntities(metaDesc)} ${cleanBlocks.join(' ')}`.toLowerCase();
-
-      // Controleer op domein-te-koop of 404 pagina's die toch HTTP 200 sturen
-      const isFake200 =
-        /domain for sale|domein te koop|pagina niet gevonden|page not found|404 not found/i.test(pageTitle);
-
-      const candidateTerms = [
-        'proeverij',
-        'proeflokaal',
-        'rondleiding',
-        'arrangement',
-        'bierproeverij',
-        'high beer',
-        'proefplank',
-        'glas',
-        '4-pack',
-        'bierpakket',
-        'proefbox',
-        'taptafel',
-        'taproom',
-        'brewpub',
-        'borrel',
-        'speciaalbier',
-        'wisseltap',
-        'tap',
-        'bieren',
-        'brouwerij',
-        'actie',
-        'korting',
-        'events',
-      ];
-
-      // Voeg specifieke woorden uit de dealTitle / beerBrand / pubName toe
-      const customWords = `${dealTitle} ${beerBrand} ${pubName}`
-        .toLowerCase()
-        .replace(/[^a-z0-9à-ÿ\s-]/gi, ' ')
-        .split(/\s+/)
-        .filter((w) => w.length >= 4 && !['voor', 'naar', 'bij', 'met', 'van', 'een', 'het', 'alle', 'gratis'].includes(w));
-
-      const matchedKeywords: string[] = [];
-      for (const term of [...new Set([...customWords, ...candidateTerms])]) {
-        if (fullTextLower.includes(term.toLowerCase())) {
-          matchedKeywords.push(term);
-        }
-        if (matchedKeywords.length >= 6) break;
-      }
-
-      // Zoek de beste zin op de pagina die het meeste bewijs bevat
-      const dealKeywords = [
-        'proeverij',
-        'rondleiding',
-        'arrangement',
-        'glas',
-        'pakket',
-        'proefbox',
-        'taptafel',
-        'taproom',
-        'brewpub',
-        'proeflokaal',
-        'speciaalbier',
-        'borrel',
-        'tap',
-        '€',
-      ];
-
-      let bestSnippet = decodeHtmlEntities(metaDesc);
-      let bestScore = 0;
-
-      for (const block of cleanBlocks) {
-        const lower = block.toLowerCase();
-        if (/cookie|privacy|algemene voorwaarden|copyright|alle rechten/i.test(lower)) continue;
-        let score = 0;
-        for (const kw of dealKeywords) {
-          if (lower.includes(kw)) score += 3;
-        }
-        for (const cw of customWords) {
-          if (lower.includes(cw)) score += 2;
-        }
-        if (score > bestScore) {
-          bestScore = score;
-          bestSnippet = block;
-        }
-      }
-
-      if (!bestSnippet && cleanBlocks.length > 0) {
-        bestSnippet = cleanBlocks[0];
-      }
-
-      const verified = fetchRes.status >= 200 && fetchRes.status < 400 && !isFake200 && matchedKeywords.length > 0;
-
-      res.json({
-        verified,
-        httpStatus: isFake200 ? 404 : fetchRes.status,
-        finalUrl: finalSafe.href,
-        pageTitle,
-        matchedKeywords,
-        liveSnippet: sanitizeServerString(bestSnippet || pageTitle, 280),
-        checkedAt: new Date().toISOString().split('T')[0],
-      });
-    } catch (err) {
-      res.status(200).json({
-        verified: false,
-        httpStatus: 0,
-        error: err instanceof Error ? err.message : 'Website kon niet live worden bereikt.',
-        checkedAt: new Date().toISOString().split('T')[0],
       });
     }
   });
@@ -1810,7 +2505,9 @@ async function startServer() {
         dotfiles: 'deny',
         setHeaders: (res, filePath) => {
           const lower = filePath.toLowerCase();
-          if (lower.endsWith('.webmanifest') || lower.endsWith('manifest.json')) {
+          if (lower.includes('/assets/') || /\.(?:js|css|woff2?|png|jpg|jpeg|webp|svg|ico)$/i.test(lower)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else if (lower.endsWith('.webmanifest') || lower.endsWith('manifest.json')) {
             res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
             res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
           } else if (
