@@ -1065,7 +1065,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           </div>
 
           {/* 2. APP GEBRUIK & STATISTIEKEN KPI'S */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="bg-zinc-900/90 border border-zinc-800 rounded-2xl p-5 space-y-2 shadow-lg">
               <div className="flex items-center justify-between text-zinc-400">
                 <span className="text-xs font-bold uppercase tracking-wider">Gebruikers</span>
@@ -1122,28 +1122,28 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           </div>
 
           {/* 3. GEBRUIKERSLIJST & "BEKIJK WEBSITE ALS GEBRUIKER" */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <div className="lg:col-span-8 bg-zinc-900/90 border border-zinc-800 rounded-3xl p-6 shadow-xl space-y-5">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-zinc-800 pb-4">
-                <div>
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <div className="lg:col-span-8 bg-zinc-900/90 border border-zinc-800 rounded-3xl p-5 sm:p-6 shadow-xl space-y-5 min-w-0">
+              <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 border-b border-zinc-800 pb-4">
+                <div className="min-w-0">
                   <h2 className="text-lg font-extrabold text-zinc-100 flex items-center gap-2">
-                    <Users className="w-5 h-5 text-amber-400" />
-                    Alle Gebruikers ({stats.users.length})
+                    <Users className="w-5 h-5 text-amber-400 shrink-0" />
+                    <span>Alle Gebruikers ({stats.users.length})</span>
                   </h2>
-                  <p className="text-xs text-zinc-400 mt-0.5">
-                    Alle geregistreerde gebruikers (inclusief accounts die rechtstreeks uit de collecties bieren, glazen, proefnotities en categorieën zijn gedetecteerd). Klik op een gebruiker om de website exact te bekijken zoals zij hem zien.
+                  <p className="text-xs text-zinc-400 mt-1 leading-relaxed">
+                    Beheer geregistreerde accounts, bekijk de website als een gebruiker of plan een accountverwijdering met herstelperiode.
                   </p>
                 </div>
 
                 {/* Zoek gebruiker */}
-                <div className="relative w-full sm:w-64 shrink-0">
+                <div className="relative w-full md:w-64 shrink-0">
                   <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
                     type="text"
                     value={userSearch}
                     onChange={(e) => setUserSearch(e.target.value)}
-                    placeholder="Zoek op accountnaam of e-mail..."
-                    className="w-full pl-9 pr-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-amber-500"
+                    placeholder="Zoek op naam of e-mail..."
+                    className="w-full pl-9 pr-3 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-amber-500"
                   />
                 </div>
               </div>
@@ -1156,7 +1156,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                       : 'bg-rose-500/10 border-rose-500/30 text-rose-200'
                   }`}
                 >
-                  <div className="flex items-start gap-2">
+                  <div className="flex items-start gap-2 min-w-0">
                     {userActionNotice.type === 'success' ? (
                       <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
                     ) : (
@@ -1211,7 +1211,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                     : 'Geen gebruikers gevonden voor deze zoekopdracht.'}
                 </div>
               ) : (
-                <div className="space-y-3">
+                <div className="space-y-3.5">
                   {filteredUsers.map((summary) => {
                     const isSelf = summary.user.id === adminUser.id || isOwnerEmail(summary.user.email);
                     const isCurrentlyImpersonating =
@@ -1225,42 +1225,42 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                     return (
                       <div
                         key={summary.user.id}
-                        onClick={() => onViewAsUser(summary)}
-                        className={`p-4 rounded-2xl border transition-all cursor-pointer group ${
+                        className={`p-4 sm:p-5 rounded-2xl border transition-all space-y-3.5 ${
                           scheduledDeletionAt
-                            ? 'bg-rose-950/20 border-rose-500/40 hover:border-rose-400/60'
+                            ? 'bg-rose-950/20 border-rose-500/40'
                             : isCurrentlyImpersonating
                             ? 'bg-amber-500/10 border-amber-500/60 ring-1 ring-amber-500/30'
-                            : 'bg-zinc-950/80 border-zinc-800 hover:border-amber-500/50 hover:bg-zinc-950'
+                            : 'bg-zinc-950/85 border-zinc-800 hover:border-zinc-700'
                         }`}
                       >
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                          <div className="flex items-center gap-3.5 min-w-0">
-                            {summary.user.avatarUrl ? (
-                              <img
-                                src={summary.user.avatarUrl}
-                                alt={summary.user.name}
-                                className={`w-12 h-12 rounded-2xl object-cover ring-2 shrink-0 ${
-                                  scheduledDeletionAt
-                                    ? 'ring-rose-500/50 opacity-75 grayscale'
-                                    : 'ring-amber-500/30'
-                                }`}
-                              />
-                            ) : (
-                              <div
-                                className={`w-12 h-12 rounded-2xl font-extrabold text-lg flex items-center justify-center shrink-0 border ${
-                                  scheduledDeletionAt
-                                    ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
-                                    : 'bg-amber-500/20 border-amber-500/30 text-amber-300'
-                                }`}
-                              >
-                                {summary.user.name.charAt(0).toUpperCase()}
-                              </div>
-                            )}
+                        {/* Rij 1: Profielgegevens op volle breedte */}
+                        <div className="flex items-start gap-3.5 min-w-0">
+                          {summary.user.avatarUrl ? (
+                            <img
+                              src={summary.user.avatarUrl}
+                              alt={summary.user.name}
+                              className={`w-12 h-12 rounded-2xl object-cover ring-2 shrink-0 ${
+                                scheduledDeletionAt
+                                  ? 'ring-rose-500/50 opacity-75 grayscale'
+                                  : 'ring-amber-500/30'
+                              }`}
+                            />
+                          ) : (
+                            <div
+                              className={`w-12 h-12 rounded-2xl font-extrabold text-lg flex items-center justify-center shrink-0 border ${
+                                scheduledDeletionAt
+                                  ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                                  : 'bg-amber-500/20 border-amber-500/30 text-amber-300'
+                              }`}
+                            >
+                              {summary.user.name.charAt(0).toUpperCase()}
+                            </div>
+                          )}
 
-                            <div className="min-w-0">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <h3 className="text-sm font-extrabold text-zinc-100 group-hover:text-amber-300 transition-colors truncate">
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <div className="flex items-center gap-2 flex-wrap min-w-0">
+                                <h3 className="text-sm sm:text-base font-extrabold text-zinc-100 truncate">
                                   {summary.user.name}
                                 </h3>
                                 {isSelf && (
@@ -1271,7 +1271,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                                 {scheduledDeletionAt && (
                                   <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-200 border border-rose-500/40">
                                     <Ban className="w-3 h-3" />
-                                    Geblokkeerd · Verwijdering gepland
+                                    Geblokkeerd
                                   </span>
                                 )}
                                 {isCurrentlyImpersonating && (
@@ -1280,38 +1280,66 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                                   </span>
                                 )}
                               </div>
-                              <div className="flex items-center gap-2 text-xs text-zinc-400 truncate mt-0.5">
-                                {summary.user.email ? (
-                                  <span className="truncate font-mono">{summary.user.email}</span>
-                                ) : (
-                                  <span className="truncate text-zinc-500 italic">
-                                    Klik op &lsquo;Naam aanpassen&rsquo; om de naam van dit account in te vullen
-                                  </span>
-                                )}
-                              </div>
-                              <div className="flex items-center gap-2.5 mt-1.5 text-[11px] text-zinc-400 flex-wrap">
-                                <span className="inline-flex items-center gap-1 font-semibold text-zinc-200">
-                                  <BeerIcon className="w-3.5 h-3.5 text-amber-400" />
-                                  {summary.beersCount} {summary.beersCount === 1 ? 'bier' : 'bieren'}
+
+                              <span className="text-[11px] font-mono font-bold text-amber-300 shrink-0">
+                                {formatStorageHuman(summary.storageBytes)}
+                              </span>
+                            </div>
+
+                            <div className="text-xs text-zinc-400 truncate">
+                              {summary.user.email ? (
+                                <span className="font-mono">{summary.user.email}</span>
+                              ) : (
+                                <span className="text-zinc-500 italic">
+                                  Geen e-mailadres gekoppeld — gebruik &lsquo;Naam aanpassen&rsquo;
                                 </span>
-                                <span>&bull;</span>
-                                <span>{summary.tastingsCount} {summary.tastingsCount === 1 ? 'proefnotitie' : 'proefnotities'}</span>
-                                <span>&bull;</span>
-                                <span>{summary.glassesCount} glazen ({summary.glassesTotalPieces} stuks)</span>
-                                <span>&bull;</span>
-                                <span>{summary.categoriesCount} categorieën</span>
-                                <span>&bull;</span>
-                                <span className="text-amber-300 font-mono">
-                                  {formatStorageHuman(summary.storageBytes)}
-                                </span>
-                              </div>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-x-2.5 gap-y-1 pt-0.5 text-[11px] text-zinc-400 flex-wrap">
+                              <span className="inline-flex items-center gap-1 font-semibold text-zinc-200">
+                                <BeerIcon className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                                {summary.beersCount} {summary.beersCount === 1 ? 'bier' : 'bieren'}
+                              </span>
+                              <span className="text-zinc-700">&bull;</span>
+                              <span>{summary.tastingsCount} {summary.tastingsCount === 1 ? 'proefnotitie' : 'proefnotities'}</span>
+                              <span className="text-zinc-700">&bull;</span>
+                              <span>{summary.glassesCount} glazen ({summary.glassesTotalPieces} stuks)</span>
+                              <span className="text-zinc-700">&bull;</span>
+                              <span>{summary.categoriesCount} categorieën</span>
                             </div>
                           </div>
+                        </div>
 
-                          <div
-                            className="flex items-center gap-2 shrink-0 flex-wrap"
-                            onClick={(e) => e.stopPropagation()}
-                          >
+                        {/* Rij 2: Actiebalk netjes onder het profiel, zonder wringen */}
+                        <div className="pt-3 border-t border-zinc-800/80 flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => onViewAsUser(summary)}
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-extrabold shadow-sm shadow-amber-500/20 transition-all cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5 shrink-0" />
+                              <span>Bekijk als {summary.user.name.split(' ')[0]}</span>
+                              <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPreviewUser(
+                                  previewUser?.user.id === summary.user.id ? null : summary
+                                )
+                              }
+                              className={`px-3 py-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                                previewUser?.user.id === summary.user.id
+                                  ? 'bg-zinc-800 border-amber-500/40 text-amber-300'
+                                  : 'bg-zinc-900 hover:bg-zinc-800 border-zinc-700 text-zinc-300'
+                              }`}
+                            >
+                              {previewUser?.user.id === summary.user.id ? 'Sluit info' : 'Collectie info'}
+                            </button>
+
                             {!isSelf && (
                               <button
                                 type="button"
@@ -1329,99 +1357,76 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                                     setEditEmail(summary.user.email || '');
                                   }
                                 }}
-                                className="px-2.5 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-300 text-xs font-semibold transition-colors cursor-pointer"
+                                className="px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-300 text-xs font-semibold transition-colors cursor-pointer"
                               >
                                 {isEditingThisUser ? 'Annuleren' : 'Naam aanpassen'}
                               </button>
                             )}
-
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setPreviewUser(
-                                  previewUser?.user.id === summary.user.id ? null : summary
-                                )
-                              }
-                              className="px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-300 text-xs font-semibold transition-colors cursor-pointer"
-                            >
-                              {previewUser?.user.id === summary.user.id ? 'Sluit info' : 'Collectie info'}
-                            </button>
-
-                            <button
-                              type="button"
-                              onClick={() => onViewAsUser(summary)}
-                              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-extrabold shadow-md shadow-amber-500/20 transition-all cursor-pointer"
-                            >
-                              <Eye className="w-3.5 h-3.5" />
-                              Bekijk Website als {summary.user.name.split(' ')[0]}
-                              <ChevronRight className="w-3.5 h-3.5" />
-                            </button>
-
-                            {!isSelf && !scheduledDeletionAt && (
-                              <button
-                                type="button"
-                                onClick={() => openScheduleDeletionModal(summary)}
-                                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-rose-300 text-xs font-bold transition-colors cursor-pointer"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                Verwijderen
-                              </button>
-                            )}
                           </div>
+
+                          {!isSelf && !scheduledDeletionAt && (
+                            <button
+                              type="button"
+                              onClick={() => openScheduleDeletionModal(summary)}
+                              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/35 text-rose-300 text-xs font-bold transition-colors cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                              <span>Verwijderen</span>
+                            </button>
+                          )}
                         </div>
 
-                        {/* Statusbalk & hersteloptie voor geblokkeerde accounts in afwachting van verwijdering */}
+                        {/* Statuspaneel & herstelknoppen voor geblokkeerde accounts in afwachting van verwijdering */}
                         {!isSelf && scheduledDeletionAt && countdown && (
-                          <div
-                            onClick={(e) => e.stopPropagation()}
-                            className="mt-3.5 pt-3.5 border-t border-rose-500/25 flex flex-col md:flex-row md:items-center justify-between gap-3 cursor-default"
-                          >
+                          <div className="p-3.5 rounded-xl bg-rose-950/45 border border-rose-500/30 space-y-3">
                             <div className="space-y-1 text-xs">
                               <div className="flex items-center gap-2 text-rose-200 font-bold flex-wrap">
                                 <Timer className="w-4 h-4 text-rose-400 shrink-0" />
                                 <span>{countdown.label}</span>
                                 <span className="text-[11px] font-mono text-rose-300/80">
-                                  (Definitief op {countdown.exactDate})
+                                  &bull; Definitief op {countdown.exactDate}
                                 </span>
                               </div>
-                              <p className="text-[11px] text-zinc-400">
-                                Gebruiker kan niet meer inloggen of het profiel bekijken.
+                              <p className="text-[11px] text-zinc-400 leading-relaxed">
+                                Profiel is geblokkeerd (inloggen uitgeschakeld).
                                 {summary.user.deletionReason ? (
                                   <span className="text-zinc-300">
                                     {' '}
-                                    &bull; Notitie: &ldquo;{summary.user.deletionReason}&rdquo;
+                                    Notitie: &ldquo;{summary.user.deletionReason}&rdquo;
                                   </span>
                                 ) : null}
                               </p>
                             </div>
 
-                            <div className="flex items-center gap-2 flex-wrap shrink-0">
+                            <div className="flex flex-wrap items-center gap-2 pt-0.5">
                               <button
                                 type="button"
                                 disabled={restoringUserId === summary.user.id}
                                 onClick={() => handleRestoreUser(summary)}
                                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-extrabold transition-colors cursor-pointer disabled:opacity-50"
                               >
-                                <RotateCcw className="w-3.5 h-3.5" />
-                                {restoringUserId === summary.user.id
-                                  ? 'Terugzetten...'
-                                  : 'Profiel terugzetten'}
+                                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                                <span>
+                                  {restoringUserId === summary.user.id
+                                    ? 'Terugzetten...'
+                                    : 'Profiel terugzetten'}
+                                </span>
                               </button>
                               <button
                                 type="button"
                                 onClick={() => openScheduleDeletionModal(summary)}
                                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-xs font-semibold transition-colors cursor-pointer"
                               >
-                                <Clock className="w-3.5 h-3.5 text-amber-400" />
-                                Timer aanpassen
+                                <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                                <span>Timer aanpassen</span>
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setPermanentDeleteTarget(summary)}
-                                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 text-xs font-bold transition-colors cursor-pointer"
+                                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 text-xs font-bold transition-colors cursor-pointer sm:ml-auto"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
-                                Nu wissen
+                                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                                <span>Nu wissen</span>
                               </button>
                             </div>
                           </div>
@@ -1429,10 +1434,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
 
                         {/* Inline formulier om naam/e-mail aan een bestaand database-account te koppelen */}
                         {isEditingThisUser && (
-                          <div
-                            onClick={(e) => e.stopPropagation()}
-                            className="mt-4 pt-3 border-t border-zinc-800 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 cursor-default"
-                          >
+                          <div className="pt-3.5 border-t border-zinc-800 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
                             <input
                               type="text"
                               value={editName}
@@ -1474,10 +1476,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
 
                         {/* Uitklapbare snelle collectie-inspectie binnen het Admin Panel */}
                         {previewUser?.user.id === summary.user.id && (
-                          <div
-                            onClick={(e) => e.stopPropagation()}
-                            className="mt-4 pt-4 border-t border-zinc-800 space-y-3 cursor-default"
-                          >
+                          <div className="pt-3.5 border-t border-zinc-800 space-y-3">
                             <div className="flex items-center justify-between text-xs text-zinc-400 flex-wrap gap-2">
                               <span>
                                 Account: <strong className="text-zinc-200">{summary.user.name}</strong>
@@ -1546,14 +1545,14 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               )}
 
               {currentlyViewingUser && (
-                <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-between gap-4">
-                  <div className="text-xs text-amber-200">
+                <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="text-xs text-amber-200 min-w-0">
                     Je bekijkt de website momenteel als{' '}
                     <strong>{currentlyViewingUser.name}</strong> ({currentlyViewingUser.email}).
                   </div>
                   <button
                     onClick={onStopViewingAsUser}
-                    className="px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-extrabold shrink-0"
+                    className="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-extrabold shrink-0 cursor-pointer"
                   >
                     Terug naar eigen account
                   </button>
@@ -1562,7 +1561,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
             </div>
 
             {/* 4. RECENTE APP ACTIVITEIT TIJDLIJN */}
-            <div className="lg:col-span-4 bg-zinc-900/90 border border-zinc-800 rounded-3xl p-6 shadow-xl space-y-4">
+            <div className="lg:col-span-4 bg-zinc-900/90 border border-zinc-800 rounded-3xl p-5 sm:p-6 shadow-xl space-y-4 min-w-0">
               <div className="border-b border-zinc-800 pb-3">
                 <h2 className="text-base font-extrabold text-zinc-100 flex items-center gap-2">
                   <Activity className="w-4 h-4 text-amber-400" />
@@ -1609,11 +1608,11 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
       {/* Modal: Profiel blokkeren & verwijdering inplannen met instelbare timer */}
       {scheduleTarget && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm overflow-y-auto"
           onClick={() => !submittingDeletionAction && setScheduleTarget(null)}
         >
           <div
-            className="w-full max-w-lg rounded-3xl bg-zinc-900 border border-zinc-700 shadow-2xl p-6 space-y-5"
+            className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-3xl bg-zinc-900 border border-zinc-700 shadow-2xl p-5 sm:p-6 space-y-5 my-auto"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-start justify-between gap-3">
@@ -1661,7 +1660,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
               <label className="block text-[11px] font-bold uppercase tracking-wider text-zinc-400">
                 Kies een standaard wachttijd
               </label>
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
                 {[
                   { label: '1 uur', d: 0, h: 1, m: 0 },
                   { label: '1 dag', d: 1, h: 0, m: 0 },
