@@ -417,9 +417,30 @@ export async function resolveRequestUser(req: Request): Promise<AuthenticatedSer
   return null;
 }
 
+export interface AccountLockCheckResult {
+  locked: boolean;
+  scheduledDeletionAt?: string;
+  message?: string;
+}
+
+type AccountLockCheckerFn = (
+  user: AuthenticatedServerUser
+) => Promise<AccountLockCheckResult | null>;
+
+let accountLockChecker: AccountLockCheckerFn | null = null;
+
+/**
+ * Registreert een server-side controle om accounts die ingepland staan voor verwijdering
+ * direct op elk beveiligd eindpunt te blokkeren.
+ */
+export function setAccountLockChecker(fn: AccountLockCheckerFn): void {
+  accountLockChecker = fn;
+}
+
 /**
  * Middleware: Vereist een geldige server-side geauthenticeerde sessie.
- * Voorkomt IDOR doordat routes uitsluitend `req.authUser.uid` gebruiken.
+ * Voorkomt IDOR doordat routes uitsluitend `req.authUser.uid` gebruiken
+ * en blokkeert direct accounts die ingepland staan voor verwijdering.
  */
 export async function requireAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
@@ -431,6 +452,39 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
       });
       return;
     }
+
+    if (accountLockChecker && user.role !== 'admin' && !isVerifiedAdminEmail(user.email, true)) {
+      const lockStatus = await accountLockChecker(user);
+      if (lockStatus?.locked) {
+        const rawHost = (
+          (req.headers['x-forwarded-host'] as string) ||
+          req.headers.host ||
+          req.hostname ||
+          ''
+        )
+          .toLowerCase()
+          .split(':')[0];
+        const isCervisiumDomain =
+          rawHost === 'cervisium.nl' || rawHost.endsWith('.cervisium.nl');
+        const cookies = ['bierlog_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0'];
+        if (isCervisiumDomain) {
+          cookies.push(
+            'bierlog_session=; Path=/; Domain=.cervisium.nl; HttpOnly; SameSite=Lax; Max-Age=0'
+          );
+        }
+        res.setHeader('Set-Cookie', cookies);
+        res.status(403).json({
+          error:
+            lockStatus.message ||
+            'Je profiel is geblokkeerd en staat ingepland voor verwijdering. Je hebt geen toegang meer tot je account.',
+          code: 'ACCOUNT_SCHEDULED_FOR_DELETION',
+          accountScheduledForDeletion: true,
+          scheduledDeletionAt: lockStatus.scheduledDeletionAt,
+        });
+        return;
+      }
+    }
+
     req.authUser = user;
     next();
   } catch {

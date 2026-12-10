@@ -34,6 +34,8 @@ export interface DbUserRecord {
   settings?: Record<string, unknown>;
   createdAt: string;
   lastActiveAt?: string;
+  scheduledDeletionAt?: string;
+  deletionReason?: string;
 }
 
 export interface AdminFullExportPayload {
@@ -51,6 +53,8 @@ export interface AdminFullExportPayload {
       avatarUrl?: string;
       createdAt: string;
       lastActiveAt?: string;
+      scheduledDeletionAt?: string;
+      deletionReason?: string;
     };
     settings?: Record<string, unknown>;
     categories: Array<Record<string, unknown>>;
@@ -156,8 +160,13 @@ class CentralDatabaseClient {
             avatar_url TEXT,
             settings JSONB DEFAULT '{}'::jsonb,
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            last_active_at TIMESTAMPTZ DEFAULT NOW()
+            last_active_at TIMESTAMPTZ DEFAULT NOW(),
+            scheduled_deletion_at TIMESTAMPTZ,
+            deletion_reason TEXT
           );
+
+          ALTER TABLE users ADD COLUMN IF NOT EXISTS scheduled_deletion_at TIMESTAMPTZ;
+          ALTER TABLE users ADD COLUMN IF NOT EXISTS deletion_reason TEXT;
 
           CREATE TABLE IF NOT EXISTS user_records (
             id VARCHAR(128) NOT NULL,
@@ -644,6 +653,10 @@ class CentralDatabaseClient {
           settings: row.settings || {},
           createdAt: new Date(row.created_at).toISOString(),
           lastActiveAt: row.last_active_at ? new Date(row.last_active_at).toISOString() : nowIso,
+          scheduledDeletionAt: row.scheduled_deletion_at
+            ? new Date(row.scheduled_deletion_at).toISOString()
+            : undefined,
+          deletionReason: row.deletion_reason || undefined,
         };
       } catch (err) {
         await client.query('ROLLBACK').catch(() => {});
@@ -683,6 +696,8 @@ class CentralDatabaseClient {
           : existing?.settings || {},
       createdAt: existing?.createdAt || user.createdAt || nowIso,
       lastActiveAt: user.lastActiveAt || nowIso,
+      scheduledDeletionAt: existing?.scheduledDeletionAt,
+      deletionReason: existing?.deletionReason,
     };
     this.memoryUsers.set(safeId, record);
     this.ensureMemoryBucket(safeId);
@@ -708,6 +723,10 @@ class CentralDatabaseClient {
         settings: row.settings || {},
         createdAt: new Date(row.created_at).toISOString(),
         lastActiveAt: row.last_active_at ? new Date(row.last_active_at).toISOString() : undefined,
+        scheduledDeletionAt: row.scheduled_deletion_at
+          ? new Date(row.scheduled_deletion_at).toISOString()
+          : undefined,
+        deletionReason: row.deletion_reason || undefined,
       };
     }
 
@@ -737,6 +756,10 @@ class CentralDatabaseClient {
         settings: row.settings || {},
         createdAt: new Date(row.created_at).toISOString(),
         lastActiveAt: row.last_active_at ? new Date(row.last_active_at).toISOString() : undefined,
+        scheduledDeletionAt: row.scheduled_deletion_at
+          ? new Date(row.scheduled_deletion_at).toISOString()
+          : undefined,
+        deletionReason: row.deletion_reason || undefined,
       };
     }
 
@@ -1010,6 +1033,7 @@ class CentralDatabaseClient {
 
   public async exportAllData(exportedByEmail: string): Promise<AdminFullExportPayload> {
     await this.init();
+    await this.processExpiredScheduledDeletions();
     await this.consolidateDuplicateDatabaseUsers();
     await this.repairCrossAccountContamination();
     const outUsers: AdminFullExportPayload['users'] = [];
@@ -1030,6 +1054,10 @@ class CentralDatabaseClient {
             lastActiveAt: row.last_active_at
               ? new Date(row.last_active_at).toISOString()
               : undefined,
+            scheduledDeletionAt: row.scheduled_deletion_at
+              ? new Date(row.scheduled_deletion_at).toISOString()
+              : undefined,
+            deletionReason: row.deletion_reason || undefined,
           },
           settings: row.settings || {},
           categories: records.categories,
@@ -1053,6 +1081,8 @@ class CentralDatabaseClient {
             avatarUrl: u.avatarUrl,
             createdAt: u.createdAt,
             lastActiveAt: u.lastActiveAt,
+            scheduledDeletionAt: u.scheduledDeletionAt,
+            deletionReason: u.deletionReason,
           },
           settings: u.settings || {},
           categories: records.categories,
@@ -1387,6 +1417,152 @@ class CentralDatabaseClient {
     }
 
     return true;
+  }
+
+  /**
+   * Plant een gebruikersaccount in voor definitieve verwijdering op `deleteAtIso`.
+   * Het account wordt direct geblokkeerd zodat de gebruiker niet meer kan inloggen,
+   * maar kan vóór het aflopen van de timer altijd weer worden teruggezet door de beheerder.
+   */
+  public async scheduleUserDeletion(
+    userId: string,
+    deleteAtIso: string,
+    reason?: string
+  ): Promise<DbUserRecord | null> {
+    await this.init();
+    if (!isValidServerId(userId)) return null;
+
+    const existing = await this.getUserById(userId);
+    if (!existing) return null;
+    if (existing.role === 'admin' || isVerifiedAdminEmail(existing.email, true)) {
+      throw new Error('Een beheerdersaccount kan niet worden ingepland voor verwijdering.');
+    }
+
+    const parsedDate = new Date(deleteAtIso);
+    if (!Number.isFinite(parsedDate.getTime()) || parsedDate.getTime() <= Date.now()) {
+      throw new Error('De verwijderdatum moet in de toekomst liggen.');
+    }
+    const normalizedIso = parsedDate.toISOString();
+    const cleanReason = sanitizeServerString(reason, 300);
+
+    if (this.pool) {
+      const res = await this.pool.query(
+        `UPDATE users
+         SET scheduled_deletion_at = $2::timestamptz,
+             deletion_reason = NULLIF($3, '')
+         WHERE id = $1
+         RETURNING *`,
+        [userId, normalizedIso, cleanReason]
+      );
+      if (res.rows.length === 0) return null;
+      const row = res.rows[0];
+      return {
+        id: row.id,
+        email: row.email || '',
+        name: row.name,
+        googleName: row.google_name || undefined,
+        role: row.role === 'admin' ? 'admin' : 'user',
+        passwordHash: row.password_hash || undefined,
+        avatarUrl: row.avatar_url || undefined,
+        settings: row.settings || {},
+        createdAt: new Date(row.created_at).toISOString(),
+        lastActiveAt: row.last_active_at ? new Date(row.last_active_at).toISOString() : undefined,
+        scheduledDeletionAt: row.scheduled_deletion_at
+          ? new Date(row.scheduled_deletion_at).toISOString()
+          : undefined,
+        deletionReason: row.deletion_reason || undefined,
+      };
+    }
+
+    const memUser = this.memoryUsers.get(userId);
+    if (!memUser) return null;
+    memUser.scheduledDeletionAt = normalizedIso;
+    memUser.deletionReason = cleanReason || undefined;
+    return memUser;
+  }
+
+  /**
+   * Annuleert een geplande accountverwijdering en herstelt direct de toegang tot het profiel.
+   */
+  public async cancelUserDeletion(userId: string): Promise<DbUserRecord | null> {
+    await this.init();
+    if (!isValidServerId(userId)) return null;
+
+    if (this.pool) {
+      const res = await this.pool.query(
+        `UPDATE users
+         SET scheduled_deletion_at = NULL,
+             deletion_reason = NULL
+         WHERE id = $1
+         RETURNING *`,
+        [userId]
+      );
+      if (res.rows.length === 0) return null;
+      const row = res.rows[0];
+      return {
+        id: row.id,
+        email: row.email || '',
+        name: row.name,
+        googleName: row.google_name || undefined,
+        role: row.role === 'admin' ? 'admin' : 'user',
+        passwordHash: row.password_hash || undefined,
+        avatarUrl: row.avatar_url || undefined,
+        settings: row.settings || {},
+        createdAt: new Date(row.created_at).toISOString(),
+        lastActiveAt: row.last_active_at ? new Date(row.last_active_at).toISOString() : undefined,
+        scheduledDeletionAt: undefined,
+        deletionReason: undefined,
+      };
+    }
+
+    const memUser = this.memoryUsers.get(userId);
+    if (!memUser) return null;
+    memUser.scheduledDeletionAt = undefined;
+    memUser.deletionReason = undefined;
+    return memUser;
+  }
+
+  /**
+   * Controleert en verwijdert automatisch alle accounts waarvan de ingestelde verwijder-timer is verstreken.
+   */
+  public async processExpiredScheduledDeletions(): Promise<string[]> {
+    await this.init();
+    const deletedIds: string[] = [];
+
+    if (this.pool) {
+      try {
+        const res = await this.pool.query(
+          `SELECT id, email, role FROM users
+           WHERE scheduled_deletion_at IS NOT NULL
+             AND scheduled_deletion_at <= NOW()`
+        );
+        for (const row of res.rows) {
+          const uid = String(row.id);
+          const email = String(row.email || '');
+          if (row.role === 'admin' || isVerifiedAdminEmail(email, true)) continue;
+          await this.deleteUserAccount(uid);
+          deletedIds.push(uid);
+        }
+      } catch (err) {
+        console.warn(
+          '[Database] processExpiredScheduledDeletions fout:',
+          err instanceof Error ? err.message : err
+        );
+      }
+      return deletedIds;
+    }
+
+    const nowMs = Date.now();
+    for (const [uid, u] of Array.from(this.memoryUsers.entries())) {
+      if (!u.scheduledDeletionAt) continue;
+      if (u.role === 'admin' || isVerifiedAdminEmail(u.email, true)) continue;
+      const targetMs = new Date(u.scheduledDeletionAt).getTime();
+      if (Number.isFinite(targetMs) && targetMs <= nowMs) {
+        await this.deleteUserAccount(uid);
+        deletedIds.push(uid);
+      }
+    }
+    return deletedIds;
   }
 
   /**

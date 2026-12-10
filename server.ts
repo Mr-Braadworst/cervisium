@@ -22,6 +22,7 @@ import {
   isValidServerId,
   isVerifiedAdminEmail,
   getCanonicalUserIdForEmail,
+  setAccountLockChecker,
 } from './server/security';
 import { centralDb } from './server/db';
 
@@ -44,6 +45,59 @@ const BLOCKED_PATH_PATTERNS = [
 
 async function startServer() {
   await centralDb.init();
+  await centralDb.processExpiredScheduledDeletions();
+
+  const formatDutchDeletionDate = (iso: string): string => {
+    try {
+      return new Date(iso).toLocaleString('nl-NL', {
+        day: 'numeric',
+        month: 'long',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    } catch {
+      return iso;
+    }
+  };
+
+  const evaluateUserDeletionLock = async (
+    uid?: string,
+    email?: string
+  ): Promise<{ locked: boolean; scheduledDeletionAt?: string; message?: string }> => {
+    const existingById = uid ? await centralDb.getUserById(uid) : null;
+    const existingByEmail = !existingById && email ? await centralDb.getUserByEmail(email) : null;
+    const dbUser = existingById || existingByEmail;
+    if (!dbUser || !dbUser.scheduledDeletionAt) {
+      return { locked: false };
+    }
+    if (dbUser.role === 'admin' || isVerifiedAdminEmail(dbUser.email, true)) {
+      return { locked: false };
+    }
+    const targetMs = new Date(dbUser.scheduledDeletionAt).getTime();
+    if (Number.isFinite(targetMs) && targetMs <= Date.now()) {
+      await centralDb.deleteUserAccount(dbUser.id);
+      return { locked: false };
+    }
+    const formattedDate = formatDutchDeletionDate(dbUser.scheduledDeletionAt);
+    return {
+      locked: true,
+      scheduledDeletionAt: dbUser.scheduledDeletionAt,
+      message: `Je profiel is geblokkeerd en staat ingepland voor definitieve verwijdering op ${formattedDate}. Je hebt geen toegang meer tot je profiel. Neem contact op met de beheerder als dit onterecht is.`,
+    };
+  };
+
+  setAccountLockChecker(async (user) => {
+    return evaluateUserDeletionLock(user.uid, user.email);
+  });
+
+  // Automatische opruimtaak: verwijdert accounts zodra hun ingestelde timer afloopt
+  const deletionSweepInterval = setInterval(() => {
+    void centralDb.processExpiredScheduledDeletions();
+  }, 60_000);
+  if (typeof deletionSweepInterval.unref === 'function') {
+    deletionSweepInterval.unref();
+  }
 
   const app = express();
   app.use(compression());
@@ -333,6 +387,23 @@ async function startServer() {
         return;
       }
 
+      if (verifiedGoogleUser.role !== 'admin') {
+        const lockCheck = await evaluateUserDeletionLock(
+          verifiedGoogleUser.uid,
+          verifiedGoogleUser.email
+        );
+        if (lockCheck.locked) {
+          clearSessionCookie(res, req);
+          res.status(403).json({
+            error: lockCheck.message,
+            code: 'ACCOUNT_SCHEDULED_FOR_DELETION',
+            accountScheduledForDeletion: true,
+            scheduledDeletionAt: lockCheck.scheduledDeletionAt,
+          });
+          return;
+        }
+      }
+
       let optionalPasswordHash: string | undefined;
       if (typeof password === 'string' && password.length >= 8 && password.length <= 256) {
         try {
@@ -407,8 +478,25 @@ async function startServer() {
         return;
       }
 
-      const existingUser = await centralDb.getUserByEmail(cleanEmail);
+      let existingUser = await centralDb.getUserByEmail(cleanEmail);
       let passwordHashToSave: string;
+
+      // Controleer of dit account ingepland staat voor verwijdering
+      if (existingUser && existingUser.scheduledDeletionAt) {
+        const lockCheck = await evaluateUserDeletionLock(existingUser.id, existingUser.email);
+        if (lockCheck.locked) {
+          clearSessionCookie(res, req);
+          res.status(403).json({
+            error: lockCheck.message,
+            code: 'ACCOUNT_SCHEDULED_FOR_DELETION',
+            accountScheduledForDeletion: true,
+            scheduledDeletionAt: lockCheck.scheduledDeletionAt,
+          });
+          return;
+        }
+        // Als de timer net was verlopen en het account zojuist definitief is verwijderd, herlaad
+        existingUser = await centralDb.getUserByEmail(cleanEmail);
+      }
 
       // Blokkeer account-overname: als een beheerdersaccount of Google-account nog geen wachtwoord-hash heeft,
       // mag NIEMAND via dit onbevestigde formulier een wachtwoord op dat e-mailadres instellen.
@@ -510,6 +598,20 @@ async function startServer() {
       if (!user) {
         res.status(401).json({ error: 'Ongeldig authenticatietoken.' });
         return;
+      }
+
+      if (user.role !== 'admin') {
+        const lockCheck = await evaluateUserDeletionLock(user.uid, user.email);
+        if (lockCheck.locked) {
+          clearSessionCookie(res, req);
+          res.status(403).json({
+            error: lockCheck.message,
+            code: 'ACCOUNT_SCHEDULED_FOR_DELETION',
+            accountScheduledForDeletion: true,
+            scheduledDeletionAt: lockCheck.scheduledDeletionAt,
+          });
+          return;
+        }
       }
 
       const dbUser = await centralDb.upsertUser({
@@ -2140,6 +2242,167 @@ async function startServer() {
     } catch {
       res.status(400).json({
         error: 'Kon gebruiker niet bijwerken.',
+      });
+    }
+  });
+
+  app.post('/api/admin/users/:userId/schedule-deletion', requireAdmin, async (req, res) => {
+    try {
+      const targetUserId = req.params.userId;
+      if (!isValidServerId(targetUserId)) {
+        res.status(400).json({ error: 'Ongeldig gebruikers-ID.' });
+        return;
+      }
+      if (targetUserId === req.authUser!.uid) {
+        res.status(400).json({ error: 'Je kunt je eigen beheerdersaccount niet verwijderen.' });
+        return;
+      }
+
+      const existing = await centralDb.getUserById(targetUserId);
+      if (!existing) {
+        res.status(404).json({ error: 'Gebruiker niet gevonden in de database.' });
+        return;
+      }
+      if (existing.role === 'admin' || isVerifiedAdminEmail(existing.email, true)) {
+        res.status(403).json({ error: 'Een beheerdersaccount kan niet worden verwijderd.' });
+        return;
+      }
+
+      const body = (req.body || {}) as {
+        days?: number;
+        hours?: number;
+        minutes?: number;
+        scheduledDeletionAt?: string;
+        reason?: string;
+      };
+
+      const MIN_DELAY_MS = 60 * 1000; // minimaal 1 minuut
+      const MAX_DELAY_MS = 365 * 24 * 60 * 60 * 1000; // maximaal 1 jaar
+      const DEFAULT_DELAY_MS = 30 * 24 * 60 * 60 * 1000; // standaard 1 maand (30 dagen)
+
+      let targetMs: number;
+      if (typeof body.scheduledDeletionAt === 'string' && body.scheduledDeletionAt.trim()) {
+        const parsed = new Date(body.scheduledDeletionAt.trim()).getTime();
+        if (!Number.isFinite(parsed)) {
+          res.status(400).json({ error: 'Ongeldige datum voor geplande verwijdering.' });
+          return;
+        }
+        targetMs = parsed;
+      } else {
+        const hasAnyUnit =
+          body.days !== undefined || body.hours !== undefined || body.minutes !== undefined;
+        if (!hasAnyUnit) {
+          targetMs = Date.now() + DEFAULT_DELAY_MS;
+        } else {
+          const days = Math.max(0, Math.min(365, Math.floor(Number(body.days) || 0)));
+          const hours = Math.max(0, Math.min(23, Math.floor(Number(body.hours) || 0)));
+          const minutes = Math.max(0, Math.min(59, Math.floor(Number(body.minutes) || 0)));
+          const totalMs = ((days * 24 + hours) * 60 + minutes) * 60 * 1000;
+          if (totalMs < MIN_DELAY_MS) {
+            res.status(400).json({ error: 'Stel een timer in van minimaal 1 minuut.' });
+            return;
+          }
+          targetMs = Date.now() + Math.min(totalMs, MAX_DELAY_MS);
+        }
+      }
+
+      const deltaMs = targetMs - Date.now();
+      if (deltaMs < MIN_DELAY_MS) {
+        res.status(400).json({ error: 'De verwijder-timer moet minimaal 1 minuut in de toekomst liggen.' });
+        return;
+      }
+      if (deltaMs > MAX_DELAY_MS) {
+        res.status(400).json({ error: 'De verwijder-timer kan maximaal 365 dagen vooruit worden ingesteld.' });
+        return;
+      }
+
+      const reason = sanitizeServerString(body.reason, 300);
+      const updated = await centralDb.scheduleUserDeletion(
+        targetUserId,
+        new Date(targetMs).toISOString(),
+        reason
+      );
+
+      if (!updated) {
+        res.status(404).json({ error: 'Gebruiker niet gevonden.' });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        user: {
+          id: updated.id,
+          email: updated.email,
+          name: updated.name,
+          scheduledDeletionAt: updated.scheduledDeletionAt,
+          deletionReason: updated.deletionReason,
+        },
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Kon accountverwijdering niet inplannen.',
+      });
+    }
+  });
+
+  app.post('/api/admin/users/:userId/restore', requireAdmin, async (req, res) => {
+    try {
+      const targetUserId = req.params.userId;
+      if (!isValidServerId(targetUserId)) {
+        res.status(400).json({ error: 'Ongeldig gebruikers-ID.' });
+        return;
+      }
+
+      const restored = await centralDb.cancelUserDeletion(targetUserId);
+      if (!restored) {
+        res.status(404).json({ error: 'Gebruiker niet gevonden (mogelijk al definitief verwijderd).' });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        user: {
+          id: restored.id,
+          email: restored.email,
+          name: restored.name,
+          scheduledDeletionAt: undefined,
+          deletionReason: undefined,
+        },
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Kon profiel niet terugzetten.',
+      });
+    }
+  });
+
+  app.delete('/api/admin/users/:userId', requireAdmin, async (req, res) => {
+    try {
+      const targetUserId = req.params.userId;
+      if (!isValidServerId(targetUserId)) {
+        res.status(400).json({ error: 'Ongeldig gebruikers-ID.' });
+        return;
+      }
+      if (targetUserId === req.authUser!.uid) {
+        res.status(400).json({ error: 'Je kunt je eigen beheerdersaccount niet verwijderen.' });
+        return;
+      }
+
+      const existing = await centralDb.getUserById(targetUserId);
+      if (!existing) {
+        res.status(404).json({ error: 'Gebruiker niet gevonden.' });
+        return;
+      }
+      if (existing.role === 'admin' || isVerifiedAdminEmail(existing.email, true)) {
+        res.status(403).json({ error: 'Een beheerdersaccount kan niet worden verwijderd.' });
+        return;
+      }
+
+      await centralDb.deleteUserAccount(targetUserId);
+      res.json({ ok: true, deletedUserId: targetUserId });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Kon gebruiker niet definitief verwijderen.',
       });
     }
   });

@@ -8,6 +8,7 @@ import {
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
   updateProfile,
+  signOut,
   getActiveFirebaseProjectId,
   syncFirebaseConfigFromServer,
   applyRuntimeFirebaseConfig,
@@ -42,6 +43,7 @@ interface LoginScreenProps {
   onLogin: (user: UserAccount) => void;
   recentUsers: UserAccount[];
   initialMode?: 'login' | 'register';
+  initialError?: string | null;
   onBackToLanding?: () => void;
   onOpenLegal?: (tab: LegalTab) => void;
 }
@@ -93,6 +95,7 @@ const STANDALONE_GOOGLE_CLIENT_ID = (
 export const LoginScreen: React.FC<LoginScreenProps> = ({
   onLogin,
   initialMode = 'login',
+  initialError = null,
   onBackToLanding,
   onOpenLegal,
 }) => {
@@ -105,7 +108,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   const [rateLimit, setRateLimit] = useState<RateLimitData>(getStoredRateLimit);
   const [secondsRemaining, setSecondsRemaining] = useState<number>(0);
   const [isSigningIn, setIsSigningIn] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<string | null>(initialError);
+  const [isAccountDeletionLocked, setIsAccountDeletionLocked] = useState<boolean>(
+    Boolean(initialError && initialError.toLowerCase().includes('verwijdering'))
+  );
   const [resetSuccessMessage, setResetSuccessMessage] = useState<string | null>(null);
   const [showFirebaseConfigSetup, setShowFirebaseConfigSetup] = useState(false);
   const [firebasePasteInput, setFirebasePasteInput] = useState('');
@@ -147,6 +153,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       fallbackAccount?: UserAccount,
       plainPassword?: string
     ): Promise<UserAccount> => {
+      let scheduledLockError: string | null = null;
       try {
         const res = await fetch('/api/auth/google', {
           method: 'POST',
@@ -157,6 +164,33 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             ...(plainPassword ? { password: plainPassword } : {}),
           }),
         });
+
+        if (res.status === 403) {
+          const errData = (await res.json().catch(() => ({}))) as {
+            error?: string;
+            accountScheduledForDeletion?: boolean;
+          };
+          if (errData?.accountScheduledForDeletion) {
+            scheduledLockError =
+              errData.error ||
+              'Je profiel is geblokkeerd en staat ingepland voor verwijdering. Je hebt geen toegang meer tot je account.';
+          }
+        }
+
+        if (scheduledLockError) {
+          try {
+            if (auth?.currentUser) {
+              await signOut(auth);
+            }
+          } catch {
+            // ignore signout error
+          }
+          const lockErr = new Error(scheduledLockError) as Error & {
+            isScheduledDeletionLock?: boolean;
+          };
+          lockErr.isScheduledDeletionLock = true;
+          throw lockErr;
+        }
 
         if (res.ok) {
           const data = (await res.json()) as {
@@ -184,8 +218,11 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
 
           return serverUser;
         }
-      } catch {
-        // Fallback indien nodig
+      } catch (err) {
+        if ((err as { isScheduledDeletionLock?: boolean })?.isScheduledDeletionLock) {
+          throw err;
+        }
+        // Fallback indien server tijdelijk offline is
       }
 
       if (fallbackAccount) {
@@ -249,6 +286,10 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
             setRateLimit({ attempts: 0, lockedUntil: null });
             onLogin(account);
           } catch (err) {
+            const isDeletionLock = Boolean(
+              (err as { isScheduledDeletionLock?: boolean })?.isScheduledDeletionLock
+            );
+            setIsAccountDeletionLocked(isDeletionLock);
             setAuthError(
               err instanceof Error ? err.message : 'Google login verificatie mislukt.'
             );
@@ -347,7 +388,18 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           return true;
         }
 
-        const errData = (await res.json().catch(() => ({}))) as { error?: string };
+        const errData = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          accountScheduledForDeletion?: boolean;
+        };
+        if (errData?.accountScheduledForDeletion) {
+          setIsAccountDeletionLocked(true);
+          setAuthError(
+            errData.error ||
+              'Je profiel is geblokkeerd en staat ingepland voor verwijdering. Je hebt geen toegang meer tot je account.'
+          );
+          return true;
+        }
         if (errData?.error && (res.status === 401 || res.status === 403)) {
           registerFailedAttempt(errData.error);
           return true;
@@ -407,6 +459,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       const verifiedAccount = await verifyAndSyncWithBackend(idToken, fallbackAccount, password);
       onLogin(verifiedAccount);
     } catch (err: unknown) {
+      if ((err as { isScheduledDeletionLock?: boolean })?.isScheduledDeletionLock) {
+        setIsAccountDeletionLocked(true);
+        setAuthError(
+          err instanceof Error
+            ? err.message
+            : 'Je profiel is geblokkeerd en staat ingepland voor verwijdering.'
+        );
+        return;
+      }
+
       // Probeer directe inlog op de centrale server-database (werkt op elk IP en poort)
       const directHandled = await tryDirectDatabaseAuth();
       if (directHandled) {
@@ -601,6 +663,16 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       const verifiedAccount = await verifyAndSyncWithBackend(idToken, fallbackAccount);
       onLogin(verifiedAccount);
     } catch (err: unknown) {
+      if ((err as { isScheduledDeletionLock?: boolean })?.isScheduledDeletionLock) {
+        setIsAccountDeletionLocked(true);
+        setAuthError(
+          err instanceof Error
+            ? err.message
+            : 'Je profiel is geblokkeerd en staat ingepland voor verwijdering.'
+        );
+        return;
+      }
+
       const msg = err instanceof Error ? err.message : String(err);
 
       if (msg.includes('popup-closed-by-user')) {
@@ -775,15 +847,19 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
           {authError && (
             <div
               className={`p-3.5 rounded-2xl border text-xs space-y-3 leading-relaxed ${
-                isLocked
-                  ? 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+                isLocked || isAccountDeletionLocked
+                  ? 'bg-rose-500/15 border-rose-500/40 text-rose-200'
                   : 'bg-amber-500/10 border-amber-500/30 text-amber-200'
               }`}
             >
               <div className="flex items-start gap-2.5">
-                <AlertCircle
-                  className={`w-4 h-4 shrink-0 mt-0.5 ${isLocked ? 'text-rose-400' : 'text-amber-400'}`}
-                />
+                {isAccountDeletionLocked ? (
+                  <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
+                ) : (
+                  <AlertCircle
+                    className={`w-4 h-4 shrink-0 mt-0.5 ${isLocked ? 'text-rose-400' : 'text-amber-400'}`}
+                  />
+                )}
                 <span>{authError}</span>
               </div>
 

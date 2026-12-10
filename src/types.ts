@@ -6,6 +6,8 @@ export interface UserAccount {
   role?: 'admin' | 'user';
   avatarUrl?: string;
   createdAt: string;
+  scheduledDeletionAt?: string;
+  deletionReason?: string;
 }
 
 export interface FriendUser {

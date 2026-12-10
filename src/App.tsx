@@ -189,6 +189,7 @@ export default function App() {
   const notifiedFriendsRef = useRef<Record<string, number>>({});
   const [showLoginScreen, setShowLoginScreen] = useState<boolean>(false);
   const [loginInitialMode, setLoginInitialMode] = useState<'login' | 'register'>('login');
+  const [lockedAccountNotice, setLockedAccountNotice] = useState<string | null>(null);
 
   const triggerFriendAddedToast = useCallback(
     (
@@ -649,6 +650,28 @@ export default function App() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ credential: idToken }),
           });
+          if (authRes.status === 403) {
+            const errData = (await authRes.json().catch(() => ({}))) as {
+              error?: string;
+              accountScheduledForDeletion?: boolean;
+            };
+            if (errData?.accountScheduledForDeletion) {
+              try {
+                await signOut(auth);
+              } catch {
+                // ignore
+              }
+              logoutUser();
+              setAuthenticatedUser(null);
+              setActiveUserState(null);
+              setLockedAccountNotice(
+                errData.error ||
+                  'Je profiel is geblokkeerd en staat ingepland voor verwijdering. Je hebt geen toegang meer tot je account.'
+              );
+              setShowLoginScreen(true);
+              return;
+            }
+          }
           if (authRes.ok) {
             const authData = (await authRes.json()) as { user?: UserAccount };
             if (authData?.user?.id) {
@@ -663,6 +686,7 @@ export default function App() {
               };
             }
           }
+          setLockedAccountNotice(null);
           loginUser(targetAccount);
           await syncUserWithServerDatabase(targetAccount);
           const refreshed = getActiveUser() || targetAccount;
@@ -693,6 +717,23 @@ export default function App() {
             method: 'GET',
             credentials: 'include',
           });
+          if (res.status === 403) {
+            const errData = (await res.json().catch(() => ({}))) as {
+              error?: string;
+              accountScheduledForDeletion?: boolean;
+            };
+            if (errData?.accountScheduledForDeletion) {
+              logoutUser();
+              setAuthenticatedUser(null);
+              setActiveUserState(null);
+              setLockedAccountNotice(
+                errData.error ||
+                  'Je profiel is geblokkeerd en staat ingepland voor verwijdering. Je hebt geen toegang meer tot je account.'
+              );
+              setShowLoginScreen(true);
+              return;
+            }
+          }
           if (res.ok) {
             const data = await res.json();
             if (data?.user?.id) {
@@ -705,6 +746,7 @@ export default function App() {
                 avatarUrl: data.user.avatarUrl,
                 createdAt: data.user.createdAt || new Date().toISOString(),
               };
+              setLockedAccountNotice(null);
               loginUser(serverAccount);
               await syncUserWithServerDatabase(serverAccount);
               setAuthenticatedUser(serverAccount);
@@ -725,6 +767,65 @@ export default function App() {
 
     return () => unsubAuth();
   }, [reloadDataForUser]);
+
+  // Controleer periodiek of een actief (niet-admin) profiel tussentijds door de beheerder is geblokkeerd voor verwijdering
+  useEffect(() => {
+    if (!authenticatedUser || isSuperAdmin(authenticatedUser)) return;
+    let cancelled = false;
+
+    const verifyNotLocked = async () => {
+      if (cancelled || document.visibilityState === 'hidden') return;
+      try {
+        const res = await fetch('/api/me', {
+          method: 'GET',
+          credentials: 'include',
+        });
+        if (cancelled) return;
+        if (res.status === 403) {
+          const errData = (await res.json().catch(() => ({}))) as {
+            error?: string;
+            accountScheduledForDeletion?: boolean;
+          };
+          if (errData?.accountScheduledForDeletion) {
+            try {
+              if (auth?.currentUser) {
+                await signOut(auth);
+              }
+            } catch {
+              // ignore
+            }
+            logoutUser();
+            setAuthenticatedUser(null);
+            setActiveUserState(null);
+            setLockedAccountNotice(
+              errData.error ||
+                'Je profiel is geblokkeerd en staat ingepland voor verwijdering. Je hebt geen toegang meer tot je account.'
+            );
+            setShowLoginScreen(true);
+          }
+        }
+      } catch {
+        // Negeer netwerkfout
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void verifyNotLocked();
+      }
+    };
+
+    const intervalId = setInterval(() => {
+      void verifyNotLocked();
+    }, 30_000);
+    document.addEventListener('visibilitychange', handleVisibility);
+
+    return () => {
+      cancelled = true;
+      clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [authenticatedUser]);
 
   // Firestore Real-Time Subscriptions voor de eigen gebruiker OF wanneer de geverifieerde Admin meekijkt met een andere gebruiker
   useEffect(() => {
@@ -1452,11 +1553,16 @@ export default function App() {
     return (
       <>
         <LoginScreen
-          onLogin={handleLogin}
+          onLogin={(user) => {
+            setLockedAccountNotice(null);
+            handleLogin(user);
+          }}
           recentUsers={getAllUsers()}
           initialMode={loginInitialMode}
+          initialError={lockedAccountNotice}
           onOpenLegal={(tab) => setLegalModalTab(tab)}
           onBackToLanding={() => {
+            setLockedAccountNotice(null);
             setShowLoginScreen(false);
             if (typeof window !== 'undefined') {
               window.scrollTo({ top: 0, behavior: 'smooth' });

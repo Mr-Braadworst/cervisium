@@ -16,6 +16,9 @@ import {
   AdminImportReport,
   fetchSystemSettings,
   updateCustomDomain,
+  scheduleAdminUserDeletion,
+  restoreAdminUserAccount,
+  deleteAdminUserPermanently,
 } from '../services/adminService';
 import {
   ShieldCheck,
@@ -43,6 +46,11 @@ import {
   Globe,
   Save,
   Link as LinkIcon,
+  Trash2,
+  RotateCcw,
+  Timer,
+  X,
+  Ban,
 } from 'lucide-react';
 
 interface AdminPanelViewProps {
@@ -84,6 +92,22 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
   const [customDomainInput, setCustomDomainInput] = useState<string>('https://cervisium.nl');
   const [savingDomain, setSavingDomain] = useState<boolean>(false);
   const [domainStatus, setDomainStatus] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  // Geplande accountverwijdering met instelbare timer & profiel terugzetten
+  const [userFilter, setUserFilter] = useState<'all' | 'scheduled'>('all');
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [scheduleTarget, setScheduleTarget] = useState<AdminUserSummary | null>(null);
+  const [timerDays, setTimerDays] = useState<number>(30);
+  const [timerHours, setTimerHours] = useState<number>(0);
+  const [timerMinutes, setTimerMinutes] = useState<number>(0);
+  const [deletionReason, setDeletionReason] = useState<string>('');
+  const [submittingDeletionAction, setSubmittingDeletionAction] = useState<boolean>(false);
+  const [restoringUserId, setRestoringUserId] = useState<string | null>(null);
+  const [permanentDeleteTarget, setPermanentDeleteTarget] = useState<AdminUserSummary | null>(null);
+  const [userActionNotice, setUserActionNotice] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
 
   const handleSaveCustomDomain = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -146,17 +170,217 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
     loadStats();
   }, [loadStats]);
 
+  // Live aftelklok voor ingeplande accountverwijderingen
+  const scheduledDeletionCount = useMemo(() => {
+    if (!stats) return 0;
+    return stats.users.filter((u) => Boolean(u.user.scheduledDeletionAt)).length;
+  }, [stats]);
+
+  useEffect(() => {
+    if (scheduledDeletionCount === 0 && !scheduleTarget) return;
+    const hasShortTimer = Boolean(
+      stats?.users.some((u) => {
+        if (!u.user.scheduledDeletionAt) return false;
+        const diff = new Date(u.user.scheduledDeletionAt).getTime() - Date.now();
+        return diff > 0 && diff < 3600_000;
+      })
+    );
+    const interval = setInterval(() => {
+      setNowMs(Date.now());
+    }, hasShortTimer ? 1000 : 30_000);
+    return () => clearInterval(interval);
+  }, [scheduledDeletionCount, scheduleTarget, stats]);
+
+  const formatCountdownRemaining = useCallback(
+    (iso: string): { label: string; expired: boolean; exactDate: string } => {
+      const targetMs = new Date(iso).getTime();
+      const exactDate = Number.isFinite(targetMs)
+        ? new Date(targetMs).toLocaleString('nl-NL', {
+            day: 'numeric',
+            month: 'short',
+            year: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+          })
+        : iso;
+
+      const diffMs = targetMs - nowMs;
+      if (!Number.isFinite(diffMs) || diffMs <= 0) {
+        return {
+          label: 'Timer verlopen — wordt binnenkort gewist',
+          expired: true,
+          exactDate,
+        };
+      }
+      const totalMinutes = Math.floor(diffMs / 60_000);
+      const days = Math.floor(totalMinutes / (60 * 24));
+      const hours = Math.floor((totalMinutes % (60 * 24)) / 60);
+      const mins = totalMinutes % 60;
+      const secs = Math.floor((diffMs % 60_000) / 1000);
+
+      if (days > 0) {
+        return {
+          label: `Nog ${days} ${days === 1 ? 'dag' : 'dagen'} en ${hours} uur`,
+          expired: false,
+          exactDate,
+        };
+      }
+      if (hours > 0) {
+        return {
+          label: `Nog ${hours} uur en ${mins} min`,
+          expired: false,
+          exactDate,
+        };
+      }
+      return {
+        label: `Nog ${mins} min en ${secs} sec`,
+        expired: false,
+        exactDate,
+      };
+    },
+    [nowMs]
+  );
+
+  const openScheduleDeletionModal = (summary: AdminUserSummary) => {
+    setScheduleTarget(summary);
+    setUserActionNotice(null);
+    setDeletionReason(summary.user.deletionReason || '');
+    if (summary.user.scheduledDeletionAt) {
+      const diffMs = Math.max(
+        60_000,
+        new Date(summary.user.scheduledDeletionAt).getTime() - Date.now()
+      );
+      const totalMins = Math.ceil(diffMs / 60_000);
+      const d = Math.min(365, Math.floor(totalMins / (60 * 24)));
+      const h = Math.floor((totalMins % (60 * 24)) / 60);
+      const m = totalMins % 60;
+      setTimerDays(d);
+      setTimerHours(h);
+      setTimerMinutes(m);
+    } else {
+      // Standaard: 1 maand (30 dagen)
+      setTimerDays(30);
+      setTimerHours(0);
+      setTimerMinutes(0);
+    }
+  };
+
+  const handleConfirmScheduleDeletion = async () => {
+    if (!scheduleTarget) return;
+    const totalMinutes = timerDays * 24 * 60 + timerHours * 60 + timerMinutes;
+    if (totalMinutes < 1) {
+      setUserActionNotice({
+        type: 'error',
+        text: 'Stel een timer in van minimaal 1 minuut.',
+      });
+      return;
+    }
+
+    setSubmittingDeletionAction(true);
+    setUserActionNotice(null);
+    try {
+      const res = await scheduleAdminUserDeletion(adminUser, scheduleTarget.user.id, {
+        days: timerDays,
+        hours: timerHours,
+        minutes: timerMinutes,
+        reason: deletionReason.trim() || undefined,
+      });
+      if (!res.success) {
+        setUserActionNotice({
+          type: 'error',
+          text: res.error || 'Kon verwijdering niet inplannen.',
+        });
+        return;
+      }
+
+      const formattedDate = res.scheduledDeletionAt
+        ? new Date(res.scheduledDeletionAt).toLocaleString('nl-NL', {
+            day: 'numeric',
+            month: 'long',
+            year: 'numeric',
+            hour: '2-digit',
+            minute: '2-digit',
+          })
+        : '';
+
+      if (currentlyViewingUser?.id === scheduleTarget.user.id) {
+        onStopViewingAsUser();
+      }
+      setUserActionNotice({
+        type: 'success',
+        text: `Profiel van ${scheduleTarget.user.name} is direct geblokkeerd en wordt definitief verwijderd op ${formattedDate}. Tot die tijd kun je het profiel altijd weer terugzetten.`,
+      });
+      setScheduleTarget(null);
+      await loadStats();
+    } finally {
+      setSubmittingDeletionAction(false);
+    }
+  };
+
+  const handleRestoreUser = async (summary: AdminUserSummary) => {
+    setRestoringUserId(summary.user.id);
+    setUserActionNotice(null);
+    try {
+      const res = await restoreAdminUserAccount(adminUser, summary.user.id);
+      if (!res.success) {
+        setUserActionNotice({
+          type: 'error',
+          text: res.error || 'Kon profiel niet terugzetten.',
+        });
+        return;
+      }
+      setUserActionNotice({
+        type: 'success',
+        text: `Profiel van ${summary.user.name} is teruggezet! De geplande verwijdering is geannuleerd en de gebruiker kan weer inloggen.`,
+      });
+      await loadStats();
+    } finally {
+      setRestoringUserId(null);
+    }
+  };
+
+  const handleConfirmPermanentDelete = async () => {
+    if (!permanentDeleteTarget) return;
+    setSubmittingDeletionAction(true);
+    setUserActionNotice(null);
+    try {
+      const res = await deleteAdminUserPermanently(adminUser, permanentDeleteTarget.user.id);
+      if (!res.success) {
+        setUserActionNotice({
+          type: 'error',
+          text: res.error || 'Kon profiel niet definitief verwijderen.',
+        });
+        return;
+      }
+      if (currentlyViewingUser?.id === permanentDeleteTarget.user.id) {
+        onStopViewingAsUser();
+      }
+      setUserActionNotice({
+        type: 'success',
+        text: `Profiel en alle gegevens van ${permanentDeleteTarget.user.name} zijn definitief verwijderd.`,
+      });
+      setPermanentDeleteTarget(null);
+      await loadStats();
+    } finally {
+      setSubmittingDeletionAction(false);
+    }
+  };
+
   const filteredUsers = useMemo(() => {
     if (!stats) return [];
+    const baseList =
+      userFilter === 'scheduled'
+        ? stats.users.filter((u) => Boolean(u.user.scheduledDeletionAt))
+        : stats.users;
     const q = userSearch.trim().toLowerCase();
-    if (!q) return stats.users;
-    return stats.users.filter(
+    if (!q) return baseList;
+    return baseList.filter(
       (u) =>
         u.user.name.toLowerCase().includes(q) ||
         u.user.email.toLowerCase().includes(q) ||
         u.user.id.toLowerCase().includes(q)
     );
-  }, [stats, userSearch]);
+  }, [stats, userSearch, userFilter]);
 
   const handleExportFullAdminBackup = () => {
     if (!stats) return;
@@ -924,9 +1148,67 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                 </div>
               </div>
 
+              {userActionNotice && (
+                <div
+                  className={`p-3.5 rounded-2xl border text-xs flex items-start justify-between gap-3 ${
+                    userActionNotice.type === 'success'
+                      ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+                      : 'bg-rose-500/10 border-rose-500/30 text-rose-200'
+                  }`}
+                >
+                  <div className="flex items-start gap-2">
+                    {userActionNotice.type === 'success' ? (
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                    )}
+                    <span className="leading-relaxed">{userActionNotice.text}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setUserActionNotice(null)}
+                    className="text-zinc-400 hover:text-zinc-100 shrink-0 cursor-pointer"
+                    aria-label="Sluit melding"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+
+              {/* Filter tussen alle gebruikers en geplande verwijderingen */}
+              {scheduledDeletionCount > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setUserFilter('all')}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                      userFilter === 'all'
+                        ? 'bg-amber-500 text-zinc-950 border-amber-400'
+                        : 'bg-zinc-950 text-zinc-300 border-zinc-800 hover:border-zinc-700'
+                    }`}
+                  >
+                    Alle gebruikers ({stats.users.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setUserFilter('scheduled')}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors cursor-pointer ${
+                      userFilter === 'scheduled'
+                        ? 'bg-rose-500 text-white border-rose-400'
+                        : 'bg-rose-500/10 text-rose-300 border-rose-500/30 hover:bg-rose-500/20'
+                    }`}
+                  >
+                    <Timer className="w-3.5 h-3.5" />
+                    Ingepland voor verwijdering ({scheduledDeletionCount})
+                  </button>
+                </div>
+              )}
+
               {filteredUsers.length === 0 ? (
                 <div className="p-8 text-center text-xs text-zinc-500 bg-zinc-950/50 rounded-2xl border border-dashed border-zinc-800">
-                  Geen gebruikers gevonden voor deze zoekopdracht.
+                  {userFilter === 'scheduled'
+                    ? 'Er staan momenteel geen profielen ingepland voor verwijdering.'
+                    : 'Geen gebruikers gevonden voor deze zoekopdracht.'}
                 </div>
               ) : (
                 <div className="space-y-3">
@@ -935,13 +1217,19 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                     const isCurrentlyImpersonating =
                       currentlyViewingUser?.id === summary.user.id;
                     const isEditingThisUser = editingUserId === summary.user.id;
+                    const scheduledDeletionAt = summary.user.scheduledDeletionAt;
+                    const countdown = scheduledDeletionAt
+                      ? formatCountdownRemaining(scheduledDeletionAt)
+                      : null;
 
                     return (
                       <div
                         key={summary.user.id}
                         onClick={() => onViewAsUser(summary)}
                         className={`p-4 rounded-2xl border transition-all cursor-pointer group ${
-                          isCurrentlyImpersonating
+                          scheduledDeletionAt
+                            ? 'bg-rose-950/20 border-rose-500/40 hover:border-rose-400/60'
+                            : isCurrentlyImpersonating
                             ? 'bg-amber-500/10 border-amber-500/60 ring-1 ring-amber-500/30'
                             : 'bg-zinc-950/80 border-zinc-800 hover:border-amber-500/50 hover:bg-zinc-950'
                         }`}
@@ -952,10 +1240,20 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                               <img
                                 src={summary.user.avatarUrl}
                                 alt={summary.user.name}
-                                className="w-12 h-12 rounded-2xl object-cover ring-2 ring-amber-500/30 shrink-0"
+                                className={`w-12 h-12 rounded-2xl object-cover ring-2 shrink-0 ${
+                                  scheduledDeletionAt
+                                    ? 'ring-rose-500/50 opacity-75 grayscale'
+                                    : 'ring-amber-500/30'
+                                }`}
                               />
                             ) : (
-                              <div className="w-12 h-12 rounded-2xl bg-amber-500/20 border border-amber-500/30 text-amber-300 font-extrabold text-lg flex items-center justify-center shrink-0">
+                              <div
+                                className={`w-12 h-12 rounded-2xl font-extrabold text-lg flex items-center justify-center shrink-0 border ${
+                                  scheduledDeletionAt
+                                    ? 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                                    : 'bg-amber-500/20 border-amber-500/30 text-amber-300'
+                                }`}
+                              >
                                 {summary.user.name.charAt(0).toUpperCase()}
                               </div>
                             )}
@@ -968,6 +1266,12 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                                 {isSelf && (
                                   <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">
                                     Eigenaar (Jij)
+                                  </span>
+                                )}
+                                {scheduledDeletionAt && (
+                                  <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-200 border border-rose-500/40">
+                                    <Ban className="w-3 h-3" />
+                                    Geblokkeerd · Verwijdering gepland
                                   </span>
                                 )}
                                 {isCurrentlyImpersonating && (
@@ -1025,7 +1329,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                                     setEditEmail(summary.user.email || '');
                                   }
                                 }}
-                                className="px-2.5 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-300 text-xs font-semibold transition-colors"
+                                className="px-2.5 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-300 text-xs font-semibold transition-colors cursor-pointer"
                               >
                                 {isEditingThisUser ? 'Annuleren' : 'Naam aanpassen'}
                               </button>
@@ -1038,7 +1342,7 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                                   previewUser?.user.id === summary.user.id ? null : summary
                                 )
                               }
-                              className="px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-300 text-xs font-semibold transition-colors"
+                              className="px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-300 text-xs font-semibold transition-colors cursor-pointer"
                             >
                               {previewUser?.user.id === summary.user.id ? 'Sluit info' : 'Collectie info'}
                             </button>
@@ -1046,14 +1350,82 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
                             <button
                               type="button"
                               onClick={() => onViewAsUser(summary)}
-                              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-extrabold shadow-md shadow-amber-500/20 transition-all"
+                              className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs font-extrabold shadow-md shadow-amber-500/20 transition-all cursor-pointer"
                             >
                               <Eye className="w-3.5 h-3.5" />
                               Bekijk Website als {summary.user.name.split(' ')[0]}
                               <ChevronRight className="w-3.5 h-3.5" />
                             </button>
+
+                            {!isSelf && !scheduledDeletionAt && (
+                              <button
+                                type="button"
+                                onClick={() => openScheduleDeletionModal(summary)}
+                                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/40 text-rose-300 text-xs font-bold transition-colors cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                Verwijderen
+                              </button>
+                            )}
                           </div>
                         </div>
+
+                        {/* Statusbalk & hersteloptie voor geblokkeerde accounts in afwachting van verwijdering */}
+                        {!isSelf && scheduledDeletionAt && countdown && (
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="mt-3.5 pt-3.5 border-t border-rose-500/25 flex flex-col md:flex-row md:items-center justify-between gap-3 cursor-default"
+                          >
+                            <div className="space-y-1 text-xs">
+                              <div className="flex items-center gap-2 text-rose-200 font-bold flex-wrap">
+                                <Timer className="w-4 h-4 text-rose-400 shrink-0" />
+                                <span>{countdown.label}</span>
+                                <span className="text-[11px] font-mono text-rose-300/80">
+                                  (Definitief op {countdown.exactDate})
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-zinc-400">
+                                Gebruiker kan niet meer inloggen of het profiel bekijken.
+                                {summary.user.deletionReason ? (
+                                  <span className="text-zinc-300">
+                                    {' '}
+                                    &bull; Notitie: &ldquo;{summary.user.deletionReason}&rdquo;
+                                  </span>
+                                ) : null}
+                              </p>
+                            </div>
+
+                            <div className="flex items-center gap-2 flex-wrap shrink-0">
+                              <button
+                                type="button"
+                                disabled={restoringUserId === summary.user.id}
+                                onClick={() => handleRestoreUser(summary)}
+                                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-extrabold transition-colors cursor-pointer disabled:opacity-50"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                {restoringUserId === summary.user.id
+                                  ? 'Terugzetten...'
+                                  : 'Profiel terugzetten'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openScheduleDeletionModal(summary)}
+                                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-200 text-xs font-semibold transition-colors cursor-pointer"
+                              >
+                                <Clock className="w-3.5 h-3.5 text-amber-400" />
+                                Timer aanpassen
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setPermanentDeleteTarget(summary)}
+                                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 text-xs font-bold transition-colors cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                Nu wissen
+                              </button>
+                            </div>
+                          </div>
+                        )}
 
                         {/* Inline formulier om naam/e-mail aan een bestaand database-account te koppelen */}
                         {isEditingThisUser && (
@@ -1233,6 +1605,265 @@ export const AdminPanelView: React.FC<AdminPanelViewProps> = ({
           </div>
         </>
       ) : null}
+
+      {/* Modal: Profiel blokkeren & verwijdering inplannen met instelbare timer */}
+      {scheduleTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
+          onClick={() => !submittingDeletionAction && setScheduleTarget(null)}
+        >
+          <div
+            className="w-full max-w-lg rounded-3xl bg-zinc-900 border border-zinc-700 shadow-2xl p-6 space-y-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className="p-2.5 rounded-2xl bg-rose-500/15 border border-rose-500/30 text-rose-400">
+                  <Timer className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-extrabold text-zinc-100">
+                    {scheduleTarget.user.scheduledDeletionAt
+                      ? 'Verwijder-timer aanpassen'
+                      : 'Profiel verwijderen met timer'}
+                  </h3>
+                  <p className="text-xs text-zinc-400">
+                    {scheduleTarget.user.name}
+                    {scheduleTarget.user.email ? ` · ${scheduleTarget.user.email}` : ''}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={submittingDeletionAction}
+                onClick={() => setScheduleTarget(null)}
+                className="p-1.5 rounded-xl text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition-colors cursor-pointer"
+                aria-label="Sluiten"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200 leading-relaxed space-y-1">
+              <div className="font-bold text-rose-300 flex items-center gap-1.5">
+                <Ban className="w-3.5 h-3.5 shrink-0" />
+                <span>Directe blokkade van profieltoegang</span>
+              </div>
+              <p className="text-rose-100/85">
+                Zodra je dit bevestigt kan deze gebruiker <strong>niet meer inloggen of in het profiel</strong>.
+                Pas nadat de timer afloopt worden het account en alle bieren, glazen en foto&apos;s definitief gewist.
+                Tot die tijd kun je het profiel altijd weer met één klik terugzetten.
+              </p>
+            </div>
+
+            {/* Snelle timer-presets */}
+            <div className="space-y-2">
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-zinc-400">
+                Kies een standaard wachttijd
+              </label>
+              <div className="grid grid-cols-3 gap-2">
+                {[
+                  { label: '1 uur', d: 0, h: 1, m: 0 },
+                  { label: '1 dag', d: 1, h: 0, m: 0 },
+                  { label: '7 dagen', d: 7, h: 0, m: 0 },
+                  { label: '14 dagen', d: 14, h: 0, m: 0 },
+                  { label: '1 maand (30d)', d: 30, h: 0, m: 0 },
+                  { label: '2 maanden (60d)', d: 60, h: 0, m: 0 },
+                ].map((preset) => {
+                  const isActive =
+                    timerDays === preset.d &&
+                    timerHours === preset.h &&
+                    timerMinutes === preset.m;
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => {
+                        setTimerDays(preset.d);
+                        setTimerHours(preset.h);
+                        setTimerMinutes(preset.m);
+                      }}
+                      className={`px-3 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                        isActive
+                          ? 'bg-amber-500 text-zinc-950 border-amber-400 shadow-sm'
+                          : 'bg-zinc-950 text-zinc-300 border-zinc-800 hover:border-zinc-600'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Aangepaste timer invoer */}
+            <div className="space-y-2">
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-zinc-400">
+                Of stel zelf de timer in
+              </label>
+              <div className="grid grid-cols-3 gap-3">
+                <div className="space-y-1">
+                  <span className="text-[11px] text-zinc-400 block">Dagen</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={365}
+                    value={timerDays}
+                    onChange={(e) =>
+                      setTimerDays(Math.max(0, Math.min(365, Math.floor(Number(e.target.value) || 0))))
+                    }
+                    className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-sm font-mono font-bold text-zinc-100 focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <span className="text-[11px] text-zinc-400 block">Uren</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={23}
+                    value={timerHours}
+                    onChange={(e) =>
+                      setTimerHours(Math.max(0, Math.min(23, Math.floor(Number(e.target.value) || 0))))
+                    }
+                    className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-sm font-mono font-bold text-zinc-100 focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <span className="text-[11px] text-zinc-400 block">Minuten</span>
+                  <input
+                    type="number"
+                    min={0}
+                    max={59}
+                    value={timerMinutes}
+                    onChange={(e) =>
+                      setTimerMinutes(Math.max(0, Math.min(59, Math.floor(Number(e.target.value) || 0))))
+                    }
+                    className="w-full px-3 py-2 rounded-xl bg-zinc-950 border border-zinc-800 text-sm font-mono font-bold text-zinc-100 focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Live voorvertoning exacte verwijderdatum */}
+            {(() => {
+              const totalMs = ((timerDays * 24 + timerHours) * 60 + timerMinutes) * 60_000;
+              const previewDate =
+                totalMs >= 60_000
+                  ? new Date(nowMs + totalMs).toLocaleString('nl-NL', {
+                      weekday: 'long',
+                      day: 'numeric',
+                      month: 'long',
+                      year: 'numeric',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })
+                  : null;
+              return (
+                <div className="p-3 rounded-2xl bg-zinc-950 border border-zinc-800 flex items-center justify-between gap-2 text-xs">
+                  <span className="text-zinc-400">Definitieve verwijdering op:</span>
+                  <span className={`font-bold text-right ${previewDate ? 'text-amber-300' : 'text-rose-400'}`}>
+                    {previewDate || 'Stel minimaal 1 minuut in'}
+                  </span>
+                </div>
+              );
+            })()}
+
+            {/* Optionele beheerdersnotitie */}
+            <div className="space-y-1.5">
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-zinc-400">
+                Reden / notitie (optioneel, alleen zichtbaar voor jou)
+              </label>
+              <input
+                type="text"
+                maxLength={250}
+                value={deletionReason}
+                onChange={(e) => setDeletionReason(e.target.value)}
+                placeholder="Bijv. inactief account of op verzoek..."
+                className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-950 border border-zinc-800 text-xs text-zinc-100 placeholder-zinc-500 focus:outline-none focus:border-amber-500"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-1">
+              <button
+                type="button"
+                disabled={submittingDeletionAction}
+                onClick={() => setScheduleTarget(null)}
+                className="px-4 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-bold transition-colors cursor-pointer"
+              >
+                Annuleren
+              </button>
+              <button
+                type="button"
+                disabled={
+                  submittingDeletionAction ||
+                  timerDays * 24 * 60 + timerHours * 60 + timerMinutes < 1
+                }
+                onClick={handleConfirmScheduleDeletion}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-500 hover:bg-rose-400 text-white text-xs font-extrabold shadow-lg shadow-rose-500/20 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <Timer className="w-4 h-4" />
+                {submittingDeletionAction
+                  ? 'Opslaan...'
+                  : scheduleTarget.user.scheduledDeletionAt
+                  ? 'Timer bijwerken'
+                  : 'Blokkeren & Verwijdering Plannen'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Bevestiging voor direct definitief verwijderen */}
+      {permanentDeleteTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-sm"
+          onClick={() => !submittingDeletionAction && setPermanentDeleteTarget(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-3xl bg-zinc-900 border border-rose-500/40 shadow-2xl p-6 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="p-2.5 rounded-2xl bg-rose-500/15 border border-rose-500/30 text-rose-400 shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-base font-extrabold text-zinc-100">
+                  Direct definitief verwijderen?
+                </h3>
+                <p className="text-xs text-zinc-400 leading-relaxed">
+                  Hiermee worden het account van{' '}
+                  <strong className="text-zinc-100">{permanentDeleteTarget.user.name}</strong> en alle
+                  bijbehorende bieren ({permanentDeleteTarget.beersCount}), proefnotities (
+                  {permanentDeleteTarget.tastingsCount}) en glazen ({permanentDeleteTarget.glassesCount})
+                  <strong className="text-rose-300"> direct en onomkeerbaar</strong> gewist zonder op de
+                  timer te wachten.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={submittingDeletionAction}
+                onClick={() => setPermanentDeleteTarget(null)}
+                className="px-4 py-2.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-bold transition-colors cursor-pointer"
+              >
+                Annuleren
+              </button>
+              <button
+                type="button"
+                disabled={submittingDeletionAction}
+                onClick={handleConfirmPermanentDelete}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold transition-colors cursor-pointer disabled:opacity-50"
+              >
+                <Trash2 className="w-4 h-4" />
+                {submittingDeletionAction ? 'Verwijderen...' : 'Ja, nu definitief wissen'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

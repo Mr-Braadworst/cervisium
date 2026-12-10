@@ -822,6 +822,14 @@ export async function fetchAdminDashboardData(
             avatarUrl: sanitizeImageUrl(u?.avatarUrl) || existing?.avatarUrl,
             createdAt: sanitizeString(u?.createdAt, 40, existing?.createdAt || new Date().toISOString()),
             lastActiveAt: sanitizeString(u?.lastActiveAt, 40, existing?.lastActiveAt || new Date().toISOString()),
+            scheduledDeletionAt:
+              typeof u?.scheduledDeletionAt === 'string' && u.scheduledDeletionAt
+                ? sanitizeString(u.scheduledDeletionAt, 40)
+                : undefined,
+            deletionReason:
+              typeof u?.deletionReason === 'string' && u.deletionReason
+                ? sanitizeString(u.deletionReason, 300)
+                : undefined,
             isLegacyDiscovered: false,
           });
 
@@ -940,6 +948,10 @@ export async function fetchAdminDashboardData(
       }
       if (!dstUser.avatarUrl && srcUser.avatarUrl) {
         dstUser.avatarUrl = srcUser.avatarUrl;
+      }
+      if (!dstUser.scheduledDeletionAt && srcUser.scheduledDeletionAt) {
+        dstUser.scheduledDeletionAt = srcUser.scheduledDeletionAt;
+        dstUser.deletionReason = srcUser.deletionReason;
       }
     }
     userMap.delete(sourceUid);
@@ -1961,4 +1973,122 @@ export async function updateCustomDomain(customDomain: string): Promise<{ succes
     return { success: false, error: 'Netwerkfout bij bijwerken domein.' };
   }
 }
+
+/**
+ * Plant een gebruikersaccount in voor verwijdering met een instelbare timer.
+ * De gebruiker wordt direct geblokkeerd en kan niet meer in zijn/haar profiel,
+ * maar kan vóór het verlopen van de timer nog worden teruggezet.
+ */
+export async function scheduleAdminUserDeletion(
+  adminUser: UserAccount | null | undefined,
+  targetUserId: string,
+  options: {
+    days?: number;
+    hours?: number;
+    minutes?: number;
+    scheduledDeletionAt?: string;
+    reason?: string;
+  }
+): Promise<{
+  success: boolean;
+  scheduledDeletionAt?: string;
+  error?: string;
+}> {
+  if (!isSuperAdmin(adminUser)) {
+    return { success: false, error: 'Geen beheerdersrechten.' };
+  }
+  try {
+    const headers = await buildServerAuthHeaders(true);
+    const res = await fetch(
+      `/api/admin/users/${encodeURIComponent(targetUserId)}/schedule-deletion`,
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify(options),
+      }
+    );
+    const data = (await res.json().catch(() => ({}))) as {
+      ok?: boolean;
+      error?: string;
+      user?: { scheduledDeletionAt?: string };
+    };
+    if (!res.ok) {
+      return {
+        success: false,
+        error: data.error || 'Kon accountverwijdering niet inplannen.',
+      };
+    }
+    return {
+      success: true,
+      scheduledDeletionAt: data.user?.scheduledDeletionAt,
+    };
+  } catch {
+    return { success: false, error: 'Netwerkfout bij het inplannen van verwijdering.' };
+  }
+}
+
+/**
+ * Zet een ingepland-voor-verwijdering profiel direct weer terug en herstelt de inlogtoegang.
+ */
+export async function restoreAdminUserAccount(
+  adminUser: UserAccount | null | undefined,
+  targetUserId: string
+): Promise<{ success: boolean; error?: string }> {
+  if (!isSuperAdmin(adminUser)) {
+    return { success: false, error: 'Geen beheerdersrechten.' };
+  }
+  try {
+    const headers = await buildServerAuthHeaders(true);
+    const res = await fetch(
+      `/api/admin/users/${encodeURIComponent(targetUserId)}/restore`,
+      {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+      }
+    );
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+    if (!res.ok) {
+      return {
+        success: false,
+        error: data.error || 'Kon profiel niet terugzetten.',
+      };
+    }
+    return { success: true };
+  } catch {
+    return { success: false, error: 'Netwerkfout bij het terugzetten van het profiel.' };
+  }
+}
+
+/**
+ * Verwijdert een gebruikersaccount per direct definitief uit de database (na expliciete bevestiging).
+ */
+export async function deleteAdminUserPermanently(
+  adminUser: UserAccount | null | undefined,
+  targetUserId: string
+): Promise<{ success: boolean; error?: string }> {
+  if (!isSuperAdmin(adminUser)) {
+    return { success: false, error: 'Geen beheerdersrechten.' };
+  }
+  try {
+    const headers = await buildServerAuthHeaders(true);
+    const res = await fetch(`/api/admin/users/${encodeURIComponent(targetUserId)}`, {
+      method: 'DELETE',
+      credentials: 'include',
+      headers,
+    });
+    const data = (await res.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+    if (!res.ok) {
+      return {
+        success: false,
+        error: data.error || 'Kon profiel niet definitief verwijderen.',
+      };
+    }
+    return { success: true };
+  } catch {
+    return { success: false, error: 'Netwerkfout bij het definitief verwijderen.' };
+  }
+}
+
 
