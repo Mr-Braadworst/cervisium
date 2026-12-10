@@ -1,11 +1,13 @@
 import React, { useState, useEffect } from 'react';
-import { Gift, Calculator, Sparkles, ArrowRight, Compass, Play } from 'lucide-react';
+import { Gift, Calculator, Sparkles, ArrowRight, Compass, Play, Crosshair } from 'lucide-react';
 import { GlassDealsFinderView } from './GlassDealsFinderView';
 import { BeerCounterView } from './BeerCounterView';
 import { PubCrawlView } from './PubCrawlView';
+import { GuinnessSplitView } from './GuinnessSplitView';
 import {
   ActivePubCrawlState,
   FriendUser,
+  GuinnessSplitAttempt,
   PubCrawl,
   PubCrawlInvite,
   PubGlassDeal,
@@ -20,12 +22,15 @@ interface ExtrasHubViewProps {
   onAddDeal?: (deal: PubGlassDeal) => void;
   onUpdateDeals: (deals: PubGlassDeal[]) => void;
   onDeleteDeal: (dealId: string) => void;
-  initialTool?: 'overview' | 'pubcrawl' | 'deals' | 'counter';
+  initialTool?: 'overview' | 'pubcrawl' | 'guinness' | 'deals' | 'counter';
   settings?: UserSettings;
   savedPubCrawls: PubCrawl[];
   activePubCrawl: ActivePubCrawlState | null;
   friends: FriendUser[];
   tastings: Tasting[];
+  guinnessSplits: GuinnessSplitAttempt[];
+  onSaveGuinnessSplit: (attempt: GuinnessSplitAttempt) => void;
+  onDeleteGuinnessSplit: (splitId: string) => void;
   pendingCrawlInvites?: PubCrawlInvite[];
   onRespondToCrawlInvite?: (inviteId: string, decision: 'accepted' | 'declined') => Promise<void>;
   respondingCrawlInviteId?: string | null;
@@ -49,6 +54,9 @@ export const ExtrasHubView: React.FC<ExtrasHubViewProps> = ({
   activePubCrawl,
   friends,
   tastings,
+  guinnessSplits = [],
+  onSaveGuinnessSplit,
+  onDeleteGuinnessSplit,
   pendingCrawlInvites = [],
   onRespondToCrawlInvite,
   respondingCrawlInviteId = null,
@@ -59,11 +67,13 @@ export const ExtrasHubView: React.FC<ExtrasHubViewProps> = ({
   onUpdateActivePubCrawl,
   onQuickAddBeerAtLocation,
 }) => {
-  const [activeSubTab, setActiveSubTab] = useState<'pubcrawl' | 'deals' | 'counter'>(
+  const [activeSubTab, setActiveSubTab] = useState<'pubcrawl' | 'guinness' | 'deals' | 'counter'>(
     initialTool === 'deals'
       ? 'deals'
       : initialTool === 'counter'
       ? 'counter'
+      : initialTool === 'guinness'
+      ? 'guinness'
       : 'pubcrawl'
   );
 
@@ -72,6 +82,8 @@ export const ExtrasHubView: React.FC<ExtrasHubViewProps> = ({
       setActiveSubTab('deals');
     } else if (initialTool === 'counter') {
       setActiveSubTab('counter');
+    } else if (initialTool === 'guinness') {
+      setActiveSubTab('guinness');
     } else if (initialTool === 'pubcrawl') {
       setActiveSubTab('pubcrawl');
     }
@@ -83,6 +95,11 @@ export const ExtrasHubView: React.FC<ExtrasHubViewProps> = ({
     }
   }, [autoShowActiveRoute]);
 
+  const bestGuinnessScore =
+    guinnessSplits.length > 0
+      ? Math.max(...guinnessSplits.map((s) => s.score))
+      : null;
+
   return (
     <div className="space-y-6">
       {/* Header & Overzicht van Extra's */}
@@ -92,19 +109,19 @@ export const ExtrasHubView: React.FC<ExtrasHubViewProps> = ({
             <div>
               <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-amber-500/15 border border-amber-500/30 text-amber-400 text-xs font-bold uppercase tracking-wider mb-2">
                 <Sparkles className="w-3.5 h-3.5" />
-                Kroegentocht, Acties &amp; Tools
+                Kroegentocht, Challenges &amp; Tools
               </div>
               <h2 className="text-2xl sm:text-3xl font-black text-white tracking-tight">
                 Cervisium Extra&apos;s
               </h2>
               <p className="text-stone-400 text-xs sm:text-sm mt-1 max-w-2xl">
-                Plan een kroegentocht op stad of dorp, deel routes met je vrienden, bekijk actuele bieracties en houd je avond bij met de Bier Counter.
+                Plan een kroegentocht op stad of dorp, daag vrienden uit met Guinness Split the G, bekijk actuele bieracties en houd je avond bij met de Bier Counter.
               </p>
             </div>
           </div>
 
-          {/* 3 Overzichtelijke Keuze-tegels */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+          {/* 4 Overzichtelijke Keuze-tegels */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3.5">
             {/* Tegel 1: Kroegentocht Planner */}
             <button
               type="button"
@@ -115,9 +132,9 @@ export const ExtrasHubView: React.FC<ExtrasHubViewProps> = ({
                   : 'bg-stone-950/60 border-stone-800/90 hover:bg-stone-800/60 hover:border-stone-700'
               }`}
             >
-              <div className="flex items-start gap-3.5">
+              <div className="flex items-start gap-3">
                 <div
-                  className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
+                  className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
                     activeSubTab === 'pubcrawl'
                       ? 'bg-amber-500 text-stone-950 shadow-md'
                       : 'bg-stone-800 text-amber-400 group-hover:bg-stone-700'
@@ -125,9 +142,9 @@ export const ExtrasHubView: React.FC<ExtrasHubViewProps> = ({
                 >
                   <Compass className="w-5 h-5" />
                 </div>
-                <div>
+                <div className="min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
-                    <h3 className="text-sm sm:text-base font-bold text-white">
+                    <h3 className="text-sm font-bold text-white">
                       Kroegentocht Planner
                     </h3>
                     {pendingCrawlInvites.length > 0 && (
@@ -135,21 +152,14 @@ export const ExtrasHubView: React.FC<ExtrasHubViewProps> = ({
                         {pendingCrawlInvites.length} nieuw
                       </span>
                     )}
-                    {activePubCrawl ? (
+                    {activePubCrawl && (
                       <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-500 text-stone-950 flex items-center gap-1">
                         <Play className="w-2.5 h-2.5 fill-current" /> Actief
                       </span>
-                    ) : (
-                      activeSubTab === 'pubcrawl' &&
-                      pendingCrawlInvites.length === 0 && (
-                        <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-500 text-stone-950">
-                          Geopend
-                        </span>
-                      )
                     )}
                   </div>
                   <p className="text-xs text-stone-400 mt-1 leading-relaxed">
-                    Vul een stad of dorp in voor een leuke kroegentocht, maak je eigen route, sla op en deel met vrienden.
+                    Genereer een route op stad of dorp, bewerk kroegen en deel met vrienden.
                   </p>
                 </div>
               </div>
@@ -162,7 +172,52 @@ export const ExtrasHubView: React.FC<ExtrasHubViewProps> = ({
               />
             </button>
 
-            {/* Tegel 2: Bier & Kroeg Acties */}
+            {/* Tegel 2: Guinness Split the G Challenge */}
+            <button
+              type="button"
+              onClick={() => setActiveSubTab('guinness')}
+              className={`group text-left p-4 sm:p-5 rounded-2xl border transition-all cursor-pointer flex items-start justify-between gap-3 ${
+                activeSubTab === 'guinness'
+                  ? 'bg-[#d4a24c]/15 border-[#d4a24c]/70 shadow-lg shadow-amber-900/20'
+                  : 'bg-stone-950/60 border-stone-800/90 hover:bg-stone-800/60 hover:border-stone-700'
+              }`}
+            >
+              <div className="flex items-start gap-3">
+                <div
+                  className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
+                    activeSubTab === 'guinness'
+                      ? 'bg-[#d4a24c] text-stone-950 shadow-md'
+                      : 'bg-stone-800 text-[#e5b863] group-hover:bg-stone-700'
+                  }`}
+                >
+                  <Crosshair className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 className="text-sm font-bold text-white">
+                      Split the G
+                    </h3>
+                    {bestGuinnessScore !== null && (
+                      <span className="text-xs font-bold text-[#e5b863] tabular-nums">
+                        PR {bestGuinnessScore}%
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-stone-400 mt-1 leading-relaxed">
+                    Meet je eerste Guinness-slok met de camera en strijd op het vrienden-scorebord.
+                  </p>
+                </div>
+              </div>
+              <ArrowRight
+                className={`w-4 h-4 shrink-0 mt-1 transition-transform ${
+                  activeSubTab === 'guinness'
+                    ? 'text-[#e5b863] translate-x-0.5'
+                    : 'text-stone-600 group-hover:text-stone-400'
+                }`}
+              />
+            </button>
+
+            {/* Tegel 3: Bier & Kroeg Acties */}
             <button
               type="button"
               onClick={() => setActiveSubTab('deals')}
@@ -172,9 +227,9 @@ export const ExtrasHubView: React.FC<ExtrasHubViewProps> = ({
                   : 'bg-stone-950/60 border-stone-800/90 hover:bg-stone-800/60 hover:border-stone-700'
               }`}
             >
-              <div className="flex items-start gap-3.5">
+              <div className="flex items-start gap-3">
                 <div
-                  className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
+                  className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
                     activeSubTab === 'deals'
                       ? 'bg-amber-500 text-stone-950 shadow-md'
                       : 'bg-stone-800 text-amber-400 group-hover:bg-stone-700'
@@ -182,19 +237,12 @@ export const ExtrasHubView: React.FC<ExtrasHubViewProps> = ({
                 >
                   <Gift className="w-5 h-5" />
                 </div>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-sm sm:text-base font-bold text-white">
-                      Bier &amp; Kroeg Acties
-                    </h3>
-                    {activeSubTab === 'deals' && (
-                      <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-500 text-stone-950">
-                        Geopend
-                      </span>
-                    )}
-                  </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-white">
+                    Bier &amp; Kroeg Acties
+                  </h3>
                   <p className="text-xs text-stone-400 mt-1 leading-relaxed">
-                    Interactieve kaart van Nederland met gratis bierglas-acties, proefplankjes en kroegdeals.
+                    Interactieve kaart met gratis bierglas-acties, proefplankjes en kroegdeals.
                   </p>
                 </div>
               </div>
@@ -207,7 +255,7 @@ export const ExtrasHubView: React.FC<ExtrasHubViewProps> = ({
               />
             </button>
 
-            {/* Tegel 3: Bier Counter & Rondjes Teller */}
+            {/* Tegel 4: Bier Counter & Rondjes Teller */}
             <button
               type="button"
               onClick={() => setActiveSubTab('counter')}
@@ -217,9 +265,9 @@ export const ExtrasHubView: React.FC<ExtrasHubViewProps> = ({
                   : 'bg-stone-950/60 border-stone-800/90 hover:bg-stone-800/60 hover:border-stone-700'
               }`}
             >
-              <div className="flex items-start gap-3.5">
+              <div className="flex items-start gap-3">
                 <div
-                  className={`w-11 h-11 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
+                  className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
                     activeSubTab === 'counter'
                       ? 'bg-amber-500 text-stone-950 shadow-md'
                       : 'bg-stone-800 text-amber-400 group-hover:bg-stone-700'
@@ -227,19 +275,12 @@ export const ExtrasHubView: React.FC<ExtrasHubViewProps> = ({
                 >
                   <Calculator className="w-5 h-5" />
                 </div>
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-sm sm:text-base font-bold text-white">
-                      Bier Counter &amp; Rondjes
-                    </h3>
-                    {activeSubTab === 'counter' && (
-                      <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-500 text-stone-950">
-                        Geopend
-                      </span>
-                    )}
-                  </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-white">
+                    Bier Counter &amp; Rondjes
+                  </h3>
                   <p className="text-xs text-stone-400 mt-1 leading-relaxed">
-                    Houd tijdens het stappen je glazen, kosten en geschatte afbraaktijd bij en sla sessies op.
+                    Houd tijdens het stappen je glazen, kosten en geschatte afbraaktijd bij.
                   </p>
                 </div>
               </div>
@@ -275,6 +316,16 @@ export const ExtrasHubView: React.FC<ExtrasHubViewProps> = ({
             onUpdateActivePubCrawl={onUpdateActivePubCrawl}
             onQuickAddBeerAtLocation={onQuickAddBeerAtLocation}
           />
+        ) : activeSubTab === 'guinness' ? (
+          <GuinnessSplitView
+            activeUser={activeUser}
+            friends={friends}
+            tastings={tastings}
+            splits={guinnessSplits}
+            onSaveSplit={onSaveGuinnessSplit}
+            onDeleteSplit={onDeleteGuinnessSplit}
+            onQuickAddBeerAtLocation={onQuickAddBeerAtLocation}
+          />
         ) : activeSubTab === 'deals' ? (
           <GlassDealsFinderView
             deals={deals}
@@ -293,3 +344,4 @@ export const ExtrasHubView: React.FC<ExtrasHubViewProps> = ({
     </div>
   );
 };
+

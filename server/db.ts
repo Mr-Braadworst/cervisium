@@ -20,6 +20,7 @@ const ALLOWED_COLLECTION_TYPES = new Set([
   'pubDeals',
   'sessions',
   'pubCrawls',
+  'guinnessSplits',
 ]);
 
 export interface DbUserRecord {
@@ -100,6 +101,7 @@ class CentralDatabaseClient {
       pubDeals: Map<string, Record<string, unknown>>;
       sessions: Map<string, Record<string, unknown>>;
       pubCrawls: Map<string, Record<string, unknown>>;
+      guinnessSplits: Map<string, Record<string, unknown>>;
     }
   >();
   private memoryFriends = new Map<string, Set<string>>();
@@ -373,7 +375,7 @@ class CentralDatabaseClient {
     const sourceBucket = this.memoryCollections.get(sourceUid);
     const targetBucket = this.ensureMemoryBucket(targetUid);
     if (sourceBucket) {
-      const cols: Array<'categories' | 'beers' | 'tastings' | 'glasses' | 'pubDeals' | 'sessions' | 'pubCrawls'> = [
+      const cols: Array<'categories' | 'beers' | 'tastings' | 'glasses' | 'pubDeals' | 'sessions' | 'pubCrawls' | 'guinnessSplits'> = [
         'categories',
         'beers',
         'tastings',
@@ -381,6 +383,7 @@ class CentralDatabaseClient {
         'pubDeals',
         'sessions',
         'pubCrawls',
+        'guinnessSplits',
       ];
       for (const col of cols) {
         sourceBucket[col].forEach((val, key) => {
@@ -454,6 +457,7 @@ class CentralDatabaseClient {
         pubDeals: new Map(),
         sessions: new Map(),
         pubCrawls: new Map(),
+        guinnessSplits: new Map(),
       });
     }
     return this.memoryCollections.get(userId)!;
@@ -747,7 +751,7 @@ class CentralDatabaseClient {
   public async getUserRecords(userId: string) {
     await this.init();
     if (!isValidServerId(userId)) {
-      return { categories: [], beers: [], tastings: [], glasses: [], pubDeals: [], sessions: [], pubCrawls: [] };
+      return { categories: [], beers: [], tastings: [], glasses: [], pubDeals: [], sessions: [], pubCrawls: [], guinnessSplits: [] };
     }
     await this.repairCrossAccountContamination();
 
@@ -777,6 +781,7 @@ class CentralDatabaseClient {
         pubDeals: [],
         sessions: [],
         pubCrawls: [],
+        guinnessSplits: [],
       };
       for (const row of res.rows) {
         if (grouped[row.collection_type]) {
@@ -795,6 +800,7 @@ class CentralDatabaseClient {
       pubDeals: Array.from(bucket.pubDeals.values()),
       sessions: Array.from(bucket.sessions.values()),
       pubCrawls: Array.from(bucket.pubCrawls.values()),
+      guinnessSplits: Array.from(bucket.guinnessSplits.values()),
     };
   }
 
@@ -1205,7 +1211,7 @@ class CentralDatabaseClient {
 
   public async insertRecordIfNotExists(
     userId: string,
-    collectionType: 'categories' | 'beers' | 'tastings' | 'glasses' | 'pubDeals' | 'sessions' | 'pubCrawls',
+    collectionType: 'categories' | 'beers' | 'tastings' | 'glasses' | 'pubDeals' | 'sessions' | 'pubCrawls' | 'guinnessSplits',
     recordId: string,
     payload: Record<string, unknown>,
     skipDuplicates = true
@@ -1300,7 +1306,8 @@ class CentralDatabaseClient {
       | 'glasses'
       | 'pubDeals'
       | 'sessions'
-      | 'pubCrawls';
+      | 'pubCrawls'
+      | 'guinnessSplits';
     bucket[colKey].delete(recordId);
     if (colKey === 'beers') {
       bucket.tastings.forEach((t, tid) => {
@@ -1326,6 +1333,7 @@ class CentralDatabaseClient {
     bucket.glasses.clear();
     bucket.sessions.clear();
     bucket.pubCrawls.clear();
+    bucket.guinnessSplits.clear();
     return true;
   }
 
@@ -1395,6 +1403,7 @@ class CentralDatabaseClient {
       pubDeals?: unknown[];
       sessions?: unknown[];
       pubCrawls?: unknown[];
+      guinnessSplits?: unknown[];
     },
     userMeta?: {
       email?: string;
@@ -1415,7 +1424,7 @@ class CentralDatabaseClient {
     });
     const effectiveUserId = upsertedUser.id;
 
-    const keys: Array<'categories' | 'beers' | 'tastings' | 'glasses' | 'pubDeals' | 'sessions' | 'pubCrawls'> = [
+    const keys: Array<'categories' | 'beers' | 'tastings' | 'glasses' | 'pubDeals' | 'sessions' | 'pubCrawls' | 'guinnessSplits'> = [
       'categories',
       'beers',
       'tastings',
@@ -1423,6 +1432,7 @@ class CentralDatabaseClient {
       'pubDeals',
       'sessions',
       'pubCrawls',
+      'guinnessSplits',
     ];
 
     for (const colType of keys) {
@@ -1737,6 +1747,114 @@ class CentralDatabaseClient {
       message: `Kroegentocht van ${invite.senderName} geaccepteerd en opgeslagen!`,
     };
   }
+
+  /**
+   * Haalt het Guinness "Split the G" vrienden-scorebord op voor de ingelogde gebruiker
+   * en uitsluitend diens geaccepteerde vrienden.
+   */
+  public async getGuinnessSplitLeaderboard(userId: string): Promise<
+    Array<{
+      userId: string;
+      name: string;
+      avatarUrl?: string;
+      isCurrentUser: boolean;
+      bestScore: number;
+      averageScore: number;
+      attemptCount: number;
+      bestAttempt?: Record<string, unknown>;
+    }>
+  > {
+    await this.init();
+    if (!isValidServerId(userId)) return [];
+
+    const selfUser = await this.getUserById(userId);
+    const friends = await this.getFriendsForUser(userId);
+
+    const participants: Array<{ id: string; name: string; avatarUrl?: string; isCurrentUser: boolean }> = [
+      {
+        id: userId,
+        name: selfUser?.name || 'Jij',
+        avatarUrl: selfUser?.avatarUrl,
+        isCurrentUser: true,
+      },
+      ...friends.map((f) => ({
+        id: f.id,
+        name: f.name,
+        avatarUrl: f.avatarUrl,
+        isCurrentUser: false,
+      })),
+    ];
+
+    const entries: Array<{
+      userId: string;
+      name: string;
+      avatarUrl?: string;
+      isCurrentUser: boolean;
+      bestScore: number;
+      averageScore: number;
+      attemptCount: number;
+      bestAttempt?: Record<string, unknown>;
+    }> = [];
+
+    for (const participant of participants) {
+      const records = await this.getUserRecords(participant.id);
+      const splits = Array.isArray(records.guinnessSplits) ? records.guinnessSplits : [];
+      if (splits.length === 0) continue;
+
+      let bestAttempt: Record<string, unknown> | undefined;
+      let bestScore = -1;
+      let sumScore = 0;
+
+      for (const item of splits) {
+        const score = Number(item.score);
+        if (!Number.isFinite(score)) continue;
+        sumScore += score;
+        if (
+          score > bestScore ||
+          (score === bestScore &&
+            String(item.createdAt || '') > String(bestAttempt?.createdAt || ''))
+        ) {
+          bestScore = score;
+          bestAttempt = item;
+        }
+      }
+
+      if (bestScore >= 0) {
+        entries.push({
+          userId: participant.id,
+          name: participant.name,
+          avatarUrl: participant.avatarUrl,
+          isCurrentUser: participant.isCurrentUser,
+          bestScore: Math.round(bestScore * 10) / 10,
+          averageScore: Math.round((sumScore / splits.length) * 10) / 10,
+          attemptCount: splits.length,
+          bestAttempt: bestAttempt
+            ? {
+                id: String(bestAttempt.id || ''),
+                score: Number(bestAttempt.score || 0),
+                pubName: typeof bestAttempt.pubName === 'string' ? bestAttempt.pubName : undefined,
+                verdict: typeof bestAttempt.verdict === 'string' ? bestAttempt.verdict : undefined,
+                photoUrl: typeof bestAttempt.photoUrl === 'string' ? bestAttempt.photoUrl : undefined,
+                gLineY: typeof bestAttempt.gLineY === 'number' ? bestAttempt.gLineY : undefined,
+                liquidLineY: typeof bestAttempt.liquidLineY === 'number' ? bestAttempt.liquidLineY : undefined,
+                gHeightPct: typeof bestAttempt.gHeightPct === 'number' ? bestAttempt.gHeightPct : undefined,
+                offsetMm: typeof bestAttempt.offsetMm === 'number' ? bestAttempt.offsetMm : undefined,
+                direction: bestAttempt.direction,
+                createdAt: String(bestAttempt.createdAt || new Date().toISOString()),
+              }
+            : undefined,
+        });
+      }
+    }
+
+    entries.sort((a, b) => {
+      if (b.bestScore !== a.bestScore) return b.bestScore - a.bestScore;
+      if (b.averageScore !== a.averageScore) return b.averageScore - a.averageScore;
+      return b.attemptCount - a.attemptCount;
+    });
+
+    return entries;
+  }
 }
 
 function sanitizeCollectionRecord(
@@ -1902,6 +2020,33 @@ function sanitizeCollectionRecord(
         ...(raw.sharedBy ? { sharedBy: sanitizeServerString(raw.sharedBy, 100) } : {}),
         createdAt: sanitizeServerString(raw.createdAt, 40, nowIso),
         ...(raw.updatedAt ? { updatedAt: sanitizeServerString(raw.updatedAt, 40) } : {}),
+      };
+    }
+    case 'guinnessSplits': {
+      const score = Number(sanitizeServerNumber(raw.score, 0, 100, 0).toFixed(1));
+      const gLineY = Number(sanitizeServerNumber(raw.gLineY, 5, 95, 50).toFixed(2));
+      const liquidLineY = Number(sanitizeServerNumber(raw.liquidLineY, 5, 95, 50).toFixed(2));
+      const gHeightPct = Number(sanitizeServerNumber(raw.gHeightPct, 4, 40, 12).toFixed(2));
+      const offsetMm = Number(sanitizeServerNumber(raw.offsetMm, -150, 150, 0).toFixed(1));
+      const rawDir = String(raw.direction || 'perfect');
+      const direction =
+        rawDir === 'too_high' || rawDir === 'too_low' || rawDir === 'perfect'
+          ? rawDir
+          : 'perfect';
+      return {
+        id,
+        userId,
+        score,
+        gLineY,
+        liquidLineY,
+        gHeightPct,
+        offsetMm,
+        direction,
+        verdict: sanitizeServerString(raw.verdict, 140, 'Split the G poging'),
+        ...(raw.pubName ? { pubName: sanitizeServerString(raw.pubName, 140) } : {}),
+        ...(raw.notes ? { notes: sanitizeServerString(raw.notes, 400) } : {}),
+        ...(raw.photoUrl ? { photoUrl: sanitizeServerImageUrl(raw.photoUrl) } : {}),
+        createdAt: sanitizeServerString(raw.createdAt, 40, nowIso),
       };
     }
     default:

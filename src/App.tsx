@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { UserAccount, FriendUser, Category, Beer, Tasting, BeerGlass, PubGlassDeal, UserSettings, PubCrawl, PubCrawlInvite, ActivePubCrawlState } from './types';
+import { UserAccount, FriendUser, Category, Beer, Tasting, BeerGlass, PubGlassDeal, UserSettings, PubCrawl, PubCrawlInvite, ActivePubCrawlState, GuinnessSplitAttempt } from './types';
 import { FriendsView } from './components/FriendsView';
 import { fetchFriendRecords, acceptFriendInvite, fetchFriendsList } from './services/friendsService';
 import {
@@ -13,6 +13,12 @@ import {
   fetchPendingPubCrawlInvites,
   respondToPubCrawlInviteApi,
 } from './services/pubCrawlService';
+import {
+  loadGuinnessSplitsForUser,
+  saveGuinnessSplitsForUser,
+  syncGuinnessSplitsToServer,
+  deleteGuinnessSplitFromServer,
+} from './services/guinnessSplitService';
 import confetti from 'canvas-confetti';
 import {
   getActiveUser,
@@ -139,6 +145,9 @@ export default function App() {
   );
   const [activePubCrawl, setActivePubCrawl] = useState<ActivePubCrawlState | null>(() =>
     activeUser ? loadActivePubCrawl(activeUser.id) : null
+  );
+  const [guinnessSplits, setGuinnessSplits] = useState<GuinnessSplitAttempt[]>(() =>
+    activeUser ? loadGuinnessSplitsForUser(activeUser.id) : []
   );
   const [friendsList, setFriendsList] = useState<FriendUser[]>([]);
   const [pendingCrawlInvites, setPendingCrawlInvites] = useState<PubCrawlInvite[]>([]);
@@ -433,6 +442,7 @@ export default function App() {
     const loadedSettings = getUserSettings(user.id);
     const loadedCrawls = loadPubCrawlsForUser(user.id);
     const loadedActiveCrawl = loadActivePubCrawl(user.id);
+    const loadedSplits = loadGuinnessSplitsForUser(user.id);
     setCategories(cats);
     setBeers(userBeers);
     setTastings(userTastings);
@@ -440,7 +450,37 @@ export default function App() {
     setUserSettings(loadedSettings);
     setSavedPubCrawls(loadedCrawls);
     setActivePubCrawl(loadedActiveCrawl);
+    setGuinnessSplits(loadedSplits);
   }, []);
+
+  const handleSaveGuinnessSplit = useCallback(
+    (attempt: GuinnessSplitAttempt) => {
+      if (!activeUser) return;
+      setGuinnessSplits((prev) => {
+        const next = [
+          { ...attempt, userId: activeUser.id },
+          ...prev.filter((item) => item.id !== attempt.id),
+        ];
+        saveGuinnessSplitsForUser(activeUser.id, next);
+        void syncGuinnessSplitsToServer(next);
+        return next;
+      });
+    },
+    [activeUser]
+  );
+
+  const handleDeleteGuinnessSplit = useCallback(
+    (splitId: string) => {
+      if (!activeUser) return;
+      setGuinnessSplits((prev) => {
+        const next = prev.filter((item) => item.id !== splitId);
+        saveGuinnessSplitsForUser(activeUser.id, next);
+        void deleteGuinnessSplitFromServer(splitId);
+        return next;
+      });
+    },
+    [activeUser]
+  );
 
   const handleSavePubCrawl = useCallback(
     (crawl: PubCrawl) => {
@@ -1859,6 +1899,9 @@ export default function App() {
             activePubCrawl={activePubCrawl}
             friends={friendsList}
             tastings={tastings}
+            guinnessSplits={guinnessSplits}
+            onSaveGuinnessSplit={handleSaveGuinnessSplit}
+            onDeleteGuinnessSplit={handleDeleteGuinnessSplit}
             pendingCrawlInvites={pendingCrawlInvites}
             onRespondToCrawlInvite={handleRespondToCrawlInvite}
             respondingCrawlInviteId={respondingCrawlInviteId}

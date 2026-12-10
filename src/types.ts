@@ -243,8 +243,48 @@ export interface StreetViewResponse {
   kartaviewUrl: string;
 }
 
+export interface GuinnessSplitAttempt {
+  id: string;
+  userId?: string;
+  score: number; // 0 - 100
+  gLineY: number; // 0 - 100 (% vanaf bovenkant foto)
+  liquidLineY: number; // 0 - 100 (% vanaf bovenkant foto)
+  gHeightPct: number; // Geschatte hoogte van de letter G op de foto (%)
+  offsetMm: number; // Geschatte afwijking in mm (+ = te hoog / te weinig gedronken, - = te laag / te veel gedronken)
+  direction: 'perfect' | 'too_high' | 'too_low';
+  verdict: string;
+  pubName?: string;
+  notes?: string;
+  photoUrl?: string;
+  createdAt: string;
+}
+
+export interface GuinnessLeaderboardEntry {
+  userId: string;
+  name: string;
+  avatarUrl?: string;
+  isCurrentUser: boolean;
+  bestScore: number;
+  averageScore: number;
+  attemptCount: number;
+  bestAttempt?: {
+    id: string;
+    score: number;
+    pubName?: string;
+    verdict?: string;
+    photoUrl?: string;
+    gLineY?: number;
+    liquidLineY?: number;
+    gHeightPct?: number;
+    offsetMm?: number;
+    direction?: 'perfect' | 'too_high' | 'too_low';
+    createdAt: string;
+  };
+}
+
 export type SortField = 'rating' | 'name' | 'abv' | 'date';
 export type SortDirection = 'asc' | 'desc';
 export type ViewMode = 'grid' | 'list';
+
 
 

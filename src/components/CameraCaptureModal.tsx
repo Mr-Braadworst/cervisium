@@ -6,6 +6,7 @@ interface CameraCaptureModalProps {
   onClose: () => void;
   onCaptureFile: (file: File) => void;
   title?: string;
+  guideOverlay?: 'none' | 'guinness-g';
 }
 
 export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
@@ -13,6 +14,7 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
   onClose,
   onCaptureFile,
   title = 'Maak een foto',
+  guideOverlay = 'none',
 }) => {
   const videoRef = useRef<HTMLVideoElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -181,7 +183,11 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
         </div>
 
         {/* Camera Viewfinder */}
-        <div className="relative w-full aspect-[4/3] bg-zinc-950 rounded-2xl overflow-hidden border border-zinc-800 flex items-center justify-center">
+        <div
+          className={`relative w-full ${
+            guideOverlay === 'guinness-g' ? 'aspect-[3/4] max-h-[60vh]' : 'aspect-[4/3]'
+          } bg-zinc-950 rounded-2xl overflow-hidden border border-zinc-800 flex items-center justify-center`}
+        >
           <video
             ref={videoRef}
             playsInline
@@ -191,6 +197,57 @@ export const CameraCaptureModal: React.FC<CameraCaptureModalProps> = ({
               permissionState === 'granted' ? 'block' : 'hidden'
             }`}
           />
+
+          {/* Optionele Guinness Split the G Richthulp op het camerascherm */}
+          {permissionState === 'granted' && guideOverlay === 'guinness-g' && (
+            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
+              {/* Subtiel pintglas-kader */}
+              <svg
+                viewBox="0 0 240 320"
+                className="w-full h-full opacity-90"
+                fill="none"
+                aria-hidden="true"
+              >
+                {/* Tulpvormig Guinness pint-silhouet */}
+                <path
+                  d="M66 36 C60 88, 70 156, 78 282 C79 292, 95 296, 120 296 C145 296, 161 292, 162 282 C170 156, 180 88, 174 36 Z"
+                  stroke="rgba(212, 162, 76, 0.55)"
+                  strokeWidth="1.75"
+                  strokeDasharray="6 5"
+                />
+                {/* Horizontale G-Midden richtlijn */}
+                <line
+                  x1="28"
+                  y1="154"
+                  x2="212"
+                  y2="154"
+                  stroke="#d4a24c"
+                  strokeWidth="2"
+                  strokeDasharray="6 4"
+                />
+                {/* Doelkader rondom de G */}
+                <rect
+                  x="72"
+                  y="136"
+                  width="96"
+                  height="36"
+                  rx="8"
+                  stroke="rgba(245, 239, 230, 0.55)"
+                  strokeWidth="1.25"
+                />
+              </svg>
+              <div className="absolute top-3 left-3 right-3 flex items-center justify-center">
+                <span className="px-3 py-1 rounded-xl bg-black/70 backdrop-blur-sm text-[11px] font-semibold text-amber-200 border border-amber-500/30">
+                  Houd je telefoon recht op ooghoogte op de letter G
+                </span>
+              </div>
+              <div className="absolute inset-x-0 top-[48%] -translate-y-1/2 flex items-center justify-center">
+                <span className="text-xs font-black tracking-[0.22em] text-amber-300/85 drop-shadow-[0_1px_4px_rgba(0,0,0,0.95)]">
+                  G U I N N E S S
+                </span>
+              </div>
+            </div>
+          )}
 
           {permissionState === 'requesting' && (
             <div className="flex flex-col items-center justify-center gap-2.5 p-6 text-center">

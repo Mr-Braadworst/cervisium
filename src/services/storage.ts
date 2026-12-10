@@ -1408,6 +1408,7 @@ export async function syncUserWithServerDatabase(user: UserAccount): Promise<boo
           tastings?: unknown[];
           glasses?: unknown[];
           pubCrawls?: unknown[];
+          guinnessSplits?: unknown[];
         };
       };
 
@@ -1451,6 +1452,33 @@ export async function syncUserWithServerDatabase(user: UserAccount): Promise<boo
               }
             }
             localStorage.setItem(storageKey, JSON.stringify(Array.from(mergedMap.values())));
+          } catch {
+            // ignore storage errors
+          }
+        }
+        if (Array.isArray(data.records.guinnessSplits) && data.records.guinnessSplits.length > 0) {
+          try {
+            const storageKey = `cervisium_guinness_splits_v1_${userId}`;
+            const existingRaw = localStorage.getItem(storageKey);
+            const existingList = existingRaw ? (JSON.parse(existingRaw) as Array<{ id: string; photoUrl?: string }>) : [];
+            const mergedMap = new Map<string, { id: string; photoUrl?: string }>();
+            for (const item of existingList) {
+              if (item && typeof item === 'object' && item.id) {
+                mergedMap.set(item.id, item);
+              }
+            }
+            for (const srvItem of data.records.guinnessSplits) {
+              if (srvItem && typeof srvItem === 'object' && (srvItem as { id?: string }).id) {
+                const typed = srvItem as { id: string; photoUrl?: string };
+                const prev = mergedMap.get(typed.id);
+                mergedMap.set(typed.id, {
+                  ...(prev || {}),
+                  ...typed,
+                  photoUrl: typed.photoUrl || prev?.photoUrl,
+                });
+              }
+            }
+            safeSetLocalStorageWithPhotoFallback(storageKey, Array.from(mergedMap.values()));
           } catch {
             // ignore storage errors
           }

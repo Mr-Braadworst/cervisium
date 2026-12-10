@@ -707,6 +707,7 @@ async function startServer() {
           pubDeals: Array.isArray(body.pubDeals) ? body.pubDeals : undefined,
           sessions: Array.isArray(body.sessions) ? body.sessions : undefined,
           pubCrawls: Array.isArray(body.pubCrawls) ? body.pubCrawls : undefined,
+          guinnessSplits: Array.isArray(body.guinnessSplits) ? body.guinnessSplits : undefined,
         },
         syncMeta
       );
@@ -919,6 +920,23 @@ async function startServer() {
       });
     } catch {
       res.status(500).json({ error: 'Kon vrienden-collectie niet ophalen.' });
+    }
+  });
+
+  // ==========================================================================
+  // 3A.0 GUINNESS SPLIT THE G SCOREBORD API (Alleen eigen pogingen + vrienden)
+  // ==========================================================================
+  app.get('/api/guinness-splits/leaderboard', requireAuth, async (req, res) => {
+    try {
+      const authUser = req.authUser!;
+      const profile = authUser.email
+        ? await centralDb.getUserByEmail(authUser.email)
+        : await centralDb.getUserById(authUser.uid);
+      const effectiveUid = profile?.id || authUser.uid;
+      const leaderboard = await centralDb.getGuinnessSplitLeaderboard(effectiveUid);
+      res.json({ leaderboard });
+    } catch {
+      res.status(500).json({ error: 'Kon het Split the G scorebord niet ophalen.' });
     }
   });
 
